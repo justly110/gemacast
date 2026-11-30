@@ -12,19 +12,21 @@ export function ManualConnect() {
   if (hasLiveSession(status)) return null;
 
   return (
-    <div className="surface-card relative z-0 mb-2 rounded-2xl overflow-hidden transition-all duration-300">
+    <div className="surface-card relative z-0 mb-1 rounded-3xl overflow-hidden transition-all duration-300">
       <button
         type="button"
-        className="flex w-full items-center justify-between px-4.5 py-3.5 text-sm font-semibold text-card-foreground transition-all duration-200 hover:bg-white/10 dark:hover:bg-white/5 active:scale-[0.99]"
+        className="flex w-full items-center justify-between px-4.5 py-3.5 text-sm font-semibold text-card-foreground transition-all duration-200 hover:bg-white/20 dark:hover:bg-white/[0.04] active:scale-[0.99]"
         onClick={() => setExpanded(!expanded)}
         aria-expanded={expanded}
         aria-controls="manual-connect-form"
       >
-        <div className="flex items-center gap-2">
-          <Network className="h-4 w-4 text-primary opacity-80" />
+        <div className="flex items-center gap-2.5">
+          <div className="flex h-7 w-7 items-center justify-center rounded-xl bg-primary/12 border border-primary/20 text-primary">
+            <Network className="h-3.5 w-3.5" />
+          </div>
           <span>通过 IP 地址连接</span>
         </div>
-        <div className="flex h-6 w-6 items-center justify-center rounded-full bg-muted/40 border border-border/40 text-muted-foreground transition-transform duration-300">
+        <div className="flex h-6.5 w-6.5 items-center justify-center rounded-full bg-white/50 dark:bg-white/[0.08] border border-white/60 dark:border-white/10 text-muted-foreground transition-transform duration-300">
           <ChevronDown
             className={`
               h-3.5 w-3.5 transition-transform duration-300 ease-out
@@ -50,10 +52,11 @@ export function ManualConnect() {
               onKeyDown={(e) => e.key === 'Enter' && handleConnect()}
               placeholder="192.xx.xx.xx"
               className={`
-                flex-1 min-w-0 rounded-xl border border-border/70 bg-background/50
-                px-3.5 py-2 text-sm text-foreground outline-none font-mono
+                flex-1 min-w-0 rounded-2xl border border-white/60 dark:border-white/12 bg-white/55 dark:bg-white/[0.06]
+                px-3.5 py-2.5 text-sm text-foreground outline-none font-mono
                 placeholder:text-muted-foreground/60 backdrop-blur-md transition-all duration-200
-                focus:border-primary focus:ring-2 focus:ring-primary/25 focus:bg-background/80
+                shadow-[inset_0_1px_2px_rgba(15,23,42,0.04)] dark:shadow-[inset_0_1px_2px_rgba(0,0,0,0.3)]
+                focus:border-primary focus:ring-2 focus:ring-primary/25 focus:bg-white/80 dark:focus:bg-white/[0.1]
               `}
               disabled={isLoading}
               tabIndex={expanded ? 0 : -1}
@@ -61,10 +64,10 @@ export function ManualConnect() {
             <button
               type="button"
               className={`
-                relative inline-flex items-center justify-center whitespace-nowrap rounded-xl
-                border border-primary/30 bg-primary/15 px-4.5 py-2 text-xs font-bold text-primary
+                relative inline-flex items-center justify-center whitespace-nowrap rounded-2xl
+                border border-primary/35 bg-primary/15 px-5 py-2.5 text-xs font-bold text-primary
                 backdrop-blur-md transition-all duration-200 hover:bg-primary hover:text-primary-foreground
-                active:scale-[0.97] disabled:pointer-events-none shadow-[0_2px_8px_rgba(2,132,199,0.15)]
+                active:scale-[0.97] disabled:pointer-events-none shadow-[0_4px_14px_rgba(2,132,199,0.18),inset_0_1px_0_rgba(255,255,255,0.4)]
                 ${isDisabled && !isLoading ? 'opacity-40' : ''}
               `}
               onClick={handleConnect}

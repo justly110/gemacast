@@ -19,7 +19,7 @@ export function HelpDialog({
         e.preventDefault();
         onClose();
       }}
-      className="fixed inset-0 z-10000 m-auto w-[min(90vw,460px)] rounded-3xl border border-border/80 bg-popover/90 p-6 text-popover-foreground shadow-[0_24px_60px_rgba(0,0,0,0.35)] backdrop-blur-2xl backdrop:bg-black/60 backdrop:backdrop-blur-sm"
+      className="surface-glass-floating fixed inset-0 z-10000 m-auto w-[min(90vw,460px)] rounded-3xl p-6 text-popover-foreground backdrop:bg-black/55 backdrop:backdrop-blur-md"
       onClick={(e) => {
         if (e.target === dialogRef.current) onClose();
       }}

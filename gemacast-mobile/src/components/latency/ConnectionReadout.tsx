@@ -17,11 +17,10 @@ export function ConnectionReadout() {
   return (
     <section
       aria-label="连接状态"
-      className="surface-card relative overflow-hidden rounded-2xl p-4.5 transition-all duration-300 animate-[fade-in_250ms_ease-out]"
+      className="surface-card relative overflow-hidden rounded-3xl p-4.5 transition-all duration-300 animate-[fade-in_250ms_ease-out]"
     >
-      {/* 顶部纳米高光微细线 */}
-      <div className="pointer-events-none absolute inset-x-0 top-0 h-[1px] bg-gradient-to-r from-transparent via-white/40 to-transparent dark:via-white/20" />
-
+      {/* 顶部弧形液态反光微细线 */}
+      <div className="pointer-events-none absolute inset-x-4 top-0 h-[1px] bg-gradient-to-r from-transparent via-white/75 to-transparent dark:via-white/30" />
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-2">
           <StatusChip />

@@ -117,9 +117,9 @@ export function ProcessSelect({
       <button
         type="button"
         className={`
-          flex min-w-0 flex-1 items-center justify-between gap-2 rounded-xl
-          border border-border/70 bg-background/50 px-3 py-1.5 text-xs text-foreground
-          backdrop-blur-md transition-all duration-200 hover:border-primary/50 hover:bg-background/80
+          flex min-w-0 flex-1 items-center justify-between gap-2 rounded-2xl
+          border border-white/60 dark:border-white/12 bg-white/50 dark:bg-white/[0.06] px-3 py-1.5 text-xs text-foreground
+          backdrop-blur-md transition-all duration-200 hover:border-primary/50 hover:bg-white/75 dark:hover:bg-white/[0.1]
           focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/25 focus-visible:outline-none
         `}
         onClick={() => (open ? startClosing() : setOpen(true))}
@@ -134,9 +134,7 @@ export function ProcessSelect({
         <div
           {...{ [PULL_REFRESH_IGNORE_ATTR]: '' }}
           className={`
-            absolute left-0 right-0 top-full z-50 mt-1.5 overflow-hidden rounded-2xl
-            border border-border/80 bg-popover/90 shadow-[0_16px_40px_rgba(0,0,0,0.25)]
-            backdrop-blur-2xl
+            surface-glass-floating absolute left-0 right-0 top-full z-50 mt-2 overflow-hidden rounded-3xl
             ${closing ? 'animate-[fade-out_150ms_ease-in_forwards]' : 'animate-[fade-in_150ms_ease-out]'}
           `}
         >

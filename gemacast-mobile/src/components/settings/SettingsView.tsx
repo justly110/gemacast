@@ -35,12 +35,6 @@ function SectionLabel({
   );
 }
 
-function SectionDivider() {
-  return (
-    <div className="h-[1px] w-full bg-gradient-to-r from-transparent via-border/60 to-transparent my-1" />
-  );
-}
-
 export function SettingsView() {
   const help = useHelpDialog();
   const { settings, update } = useSettings();
@@ -58,43 +52,45 @@ export function SettingsView() {
 
   return (
     <div className="flex h-full w-full flex-col overflow-hidden" data-testid="settings-view">
-      {/* 顶部标题栏 */}
-      <header
-        className="flex items-center justify-between border-b border-border/60 px-6 py-3.5 bg-muted/20 backdrop-blur-md"
-        style={{ paddingTop: 'max(1rem, env(safe-area-inset-top, 0px))' }}
+      {/* 顶部悬浮液态玻璃标题栏 */}
+      <div
+        className="relative z-20 px-4.5 pb-1"
+        style={{ paddingTop: 'calc(0.875rem + env(safe-area-inset-top, 0px))' }}
       >
-        <div className="flex items-center gap-2.5">
-          <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-primary/10 border border-primary/20 text-primary shadow-[0_0_12px_rgba(2,132,199,0.15)] dark:shadow-[0_0_16px_rgba(56,189,248,0.2)]">
-            <SlidersHorizontal className="h-4.5 w-4.5" />
+        <header className="surface-card relative flex items-center justify-between rounded-3xl px-4 py-3">
+          <div className="flex items-center gap-2.5">
+            <div className="flex h-8.5 w-8.5 items-center justify-center rounded-2xl border border-primary/25 bg-primary/12 text-primary shadow-[0_4px_14px_rgba(2,132,199,0.2),inset_0_1px_0_rgba(255,255,255,0.5)] dark:shadow-[0_4px_16px_rgba(56,189,248,0.25)]">
+              <SlidersHorizontal className="h-4 w-4" />
+            </div>
+            <h1 className="text-lg font-bold tracking-tight text-foreground">系统设置</h1>
           </div>
-          <h1 className="text-lg font-bold tracking-tight text-foreground">系统设置</h1>
-        </div>
-        <div className="flex items-center gap-2">
-          <ThemeToggle />
-        </div>
-      </header>
+          <div className="flex items-center gap-2">
+            <ThemeToggle />
+          </div>
+        </header>
+      </div>
 
       {/* 滚动设置区域 */}
       <div
-        className="flex-1 space-y-5 overflow-y-auto px-5 py-5 hide-scrollbar"
+        className="flex-1 space-y-4 overflow-y-auto px-4.5 py-3.5 hide-scrollbar"
         style={{
-          paddingBottom: 'calc(5rem + env(safe-area-inset-bottom, 0px))',
+          paddingBottom: 'calc(6rem + env(safe-area-inset-bottom, 0px))',
         }}
       >
         <UpdateBanner />
         <UpdateProxyInput />
 
         {/* 外观主题 */}
-        <div className="rounded-2xl border border-border/60 bg-muted/25 p-4 backdrop-blur-md">
+        <div className="surface-card relative rounded-3xl p-4.5">
           <SectionLabel>外观主题</SectionLabel>
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-3 gap-1.5 rounded-2xl border border-white/50 dark:border-white/[0.08] bg-white/35 dark:bg-white/[0.04] p-1 backdrop-blur-md">
             <button
               type="button"
               onClick={() => handleThemeChange('system')}
-              className={`flex items-center justify-center gap-1.5 rounded-xl border py-2 text-xs font-medium transition-all active:scale-95 ${
+              className={`flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-medium transition-all duration-200 active:scale-95 ${
                 currentTheme === 'system'
-                  ? 'border-primary/50 bg-primary/15 text-primary shadow-xs font-semibold'
-                  : 'border-border/60 bg-background/50 text-muted-foreground hover:bg-background/80 hover:text-foreground'
+                  ? 'bg-primary text-primary-foreground shadow-[0_2px_10px_rgba(2,132,199,0.3)] font-semibold'
+                  : 'text-muted-foreground hover:bg-white/40 dark:hover:bg-white/[0.06] hover:text-foreground'
               }`}
             >
               <Laptop className="h-3.5 w-3.5" />
@@ -103,10 +99,10 @@ export function SettingsView() {
             <button
               type="button"
               onClick={() => handleThemeChange('light')}
-              className={`flex items-center justify-center gap-1.5 rounded-xl border py-2 text-xs font-medium transition-all active:scale-95 ${
+              className={`flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-medium transition-all duration-200 active:scale-95 ${
                 currentTheme === 'light'
-                  ? 'border-primary/50 bg-primary/15 text-primary shadow-xs font-semibold'
-                  : 'border-border/60 bg-background/50 text-muted-foreground hover:bg-background/80 hover:text-foreground'
+                  ? 'bg-primary text-primary-foreground shadow-[0_2px_10px_rgba(2,132,199,0.3)] font-semibold'
+                  : 'text-muted-foreground hover:bg-white/40 dark:hover:bg-white/[0.06] hover:text-foreground'
               }`}
             >
               <Sun className="h-3.5 w-3.5" />
@@ -115,10 +111,10 @@ export function SettingsView() {
             <button
               type="button"
               onClick={() => handleThemeChange('dark')}
-              className={`flex items-center justify-center gap-1.5 rounded-xl border py-2 text-xs font-medium transition-all active:scale-95 ${
+              className={`flex items-center justify-center gap-1.5 rounded-xl py-2 text-xs font-medium transition-all duration-200 active:scale-95 ${
                 currentTheme === 'dark'
-                  ? 'border-primary/50 bg-primary/15 text-primary shadow-xs font-semibold'
-                  : 'border-border/60 bg-background/50 text-muted-foreground hover:bg-background/80 hover:text-foreground'
+                  ? 'bg-primary text-primary-foreground shadow-[0_2px_10px_rgba(2,132,199,0.3)] font-semibold'
+                  : 'text-muted-foreground hover:bg-white/40 dark:hover:bg-white/[0.06] hover:text-foreground'
               }`}
             >
               <Moon className="h-3.5 w-3.5" />
@@ -127,10 +123,8 @@ export function SettingsView() {
           </div>
         </div>
 
-        <SectionDivider />
-
         {/* 缓冲预设 */}
-        <div className="relative z-30 rounded-2xl border border-border/60 bg-muted/30 p-4 backdrop-blur-md">
+        <div className="surface-card relative z-30 rounded-3xl p-4.5">
           <SectionLabel helpButton={help.renderHelpButton('buffer-preset')}>
             缓冲预设
           </SectionLabel>
@@ -138,28 +132,22 @@ export function SettingsView() {
           <CustomJitterConfig renderHelpButton={help.renderHelpButton} />
         </div>
 
-        <SectionDivider />
-
         {/* 音频码率质量 */}
-        <div className="relative z-20 rounded-2xl border border-border/60 bg-muted/30 p-4 backdrop-blur-md">
+        <div className="surface-card relative z-20 rounded-3xl p-4.5">
           <SectionLabel helpButton={help.renderHelpButton('audio-bitrate')}>
             音频码率质量
           </SectionLabel>
           <BitrateSelect />
         </div>
 
-        <SectionDivider />
-
         {/* 音频增益 */}
-        <div className="relative z-10 rounded-2xl border border-border/60 bg-muted/30 p-4 backdrop-blur-md">
+        <div className="surface-card relative z-10 rounded-3xl p-4.5">
           <SectionLabel helpButton={help.renderHelpButton('audio-gain')}>音频增益</SectionLabel>
           <GainSlider />
         </div>
 
-        <SectionDivider />
-
         {/* 功能开关组 */}
-        <div className="relative z-0 rounded-2xl border border-border/60 bg-muted/30 p-4 space-y-4 backdrop-blur-md">
+        <div className="surface-card relative z-0 rounded-3xl p-4.5 space-y-4">
           <div className="flex items-center justify-between gap-3">
             <div>
               <SectionLabel helpButton={help.renderHelpButton('exclusive-mode')}>
@@ -199,31 +187,27 @@ export function SettingsView() {
           </div>
         </div>
 
-        <SectionDivider />
-
         {/* 连接模式 */}
-        <div className="rounded-2xl border border-border/60 bg-muted/25 p-4 backdrop-blur-md">
+        <div className="surface-card relative rounded-3xl p-4.5">
           <SectionLabel helpButton={help.renderHelpButton('connection-mode')}>
             连接模式
           </SectionLabel>
           <ModeSelector />
         </div>
 
-        <SectionDivider />
-
         {/* 已配对电脑 */}
-        <div className="rounded-2xl border border-border/60 bg-muted/25 p-4 backdrop-blur-md">
+        <div className="surface-card relative rounded-3xl p-4.5">
           <SectionLabel>已配对电脑</SectionLabel>
           <ForgetPcIdentity />
         </div>
 
         {/* 底部信息与版权 */}
-        <div className="flex flex-col gap-y-2 mt-4 pt-6 text-center justify-center">
+        <div className="flex flex-col gap-y-2 mt-2 pt-4 text-center justify-center">
           <p className="text-xs text-muted-foreground leading-relaxed px-2">
             推荐使用 USB 网络共享或 5 GHz Wi-Fi 以获得最低延迟。可在上方通过 <em>缓冲预设</em> 在延迟与稳定性之间权衡。
           </p>
           <a
-            className="mt-2 inline-flex items-center justify-center self-center rounded-full border border-border/70 bg-background/60 px-4 py-2 text-xs font-semibold text-foreground backdrop-blur-md transition-all duration-200 hover:border-primary/50 hover:bg-primary hover:text-primary-foreground shadow-xs gap-x-2"
+            className="btn-glass mt-2 inline-flex items-center justify-center self-center rounded-full px-4.5 py-2 text-xs font-semibold gap-x-2"
             href="https://github.com/justly110/gemacast"
             target="_blank"
             rel="noopener noreferrer"

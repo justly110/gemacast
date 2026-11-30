@@ -19,9 +19,8 @@ export function Toast({ toast }: { toast: ToastType }) {
   return (
     <div
       className={`
-        pointer-events-auto flex items-center gap-3.5
-        rounded-2xl border px-4.5 py-3.5 shadow-[0_16px_40px_rgba(0,0,0,0.22)]
-        backdrop-blur-2xl min-w-64 max-w-sm transition-all duration-300
+        surface-glass-floating relative pointer-events-auto flex items-center gap-3.5
+        rounded-3xl px-4.5 py-3.5 min-w-64 max-w-sm transition-all duration-300
         ${
           toast.closing
             ? 'animate-[toast-slide-out_200ms_ease-in_forwards]'
@@ -29,8 +28,8 @@ export function Toast({ toast }: { toast: ToastType }) {
         }
         ${
           isError
-            ? 'border-status-lost/30 bg-status-lost/10 text-foreground'
-            : 'border-white/30 dark:border-white/10 bg-popover/85 text-popover-foreground'
+            ? 'border-status-lost/40 text-foreground'
+            : 'text-popover-foreground'
         }
       `}
       role="alert"

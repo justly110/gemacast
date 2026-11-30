@@ -60,7 +60,7 @@ export function ConnectionMetrics({ renderHelpButton }: ConnectionMetricsProps =
 
   return (
     <div
-      className="mt-3 grid w-full grid-cols-[auto_1fr_auto_1fr_auto_1fr_auto] items-center rounded-xl bg-background/30 p-2 backdrop-blur-md border border-white/5 dark:border-white/[0.04]"
+      className="mt-3 grid w-full grid-cols-[auto_1fr_auto_1fr_auto_1fr_auto] items-center rounded-2xl bg-white/45 dark:bg-white/[0.04] p-2.5 backdrop-blur-md border border-white/60 dark:border-white/[0.08] shadow-[inset_0_1px_2px_rgba(15,23,42,0.04)] dark:shadow-[inset_0_1px_2px_rgba(0,0,0,0.3)]"
       role="group"
       aria-label="连接指标"
     >

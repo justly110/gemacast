@@ -49,7 +49,7 @@ export function GainSlider() {
   const zeroOffset = (0 - MIN_DB) / (MAX_DB - MIN_DB);
 
   return (
-    <div className="flex flex-col gap-3 rounded-2xl border border-border/70 bg-background/50 p-4 backdrop-blur-md">
+    <div className="flex flex-col gap-3 rounded-2xl border border-white/55 dark:border-white/[0.08] bg-white/40 dark:bg-white/[0.04] p-4 backdrop-blur-md shadow-[inset_0_1px_2px_rgba(15,23,42,0.03)] dark:shadow-[inset_0_1px_2px_rgba(0,0,0,0.25)]">
       <div className="flex items-center justify-between">
         <span
           className={`text-sm font-bold font-mono tracking-tight tabular-nums ${

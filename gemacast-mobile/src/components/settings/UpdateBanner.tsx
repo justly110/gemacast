@@ -6,7 +6,7 @@ export function UpdateBanner() {
 
   if (state.status === 'up-to-date' || state.status === 'idle') {
     return (
-      <div className="mb-4 flex items-center justify-between rounded-2xl border border-border/70 bg-background/50 p-4 backdrop-blur-md shadow-sm">
+      <div className="surface-card relative flex items-center justify-between rounded-3xl p-4.5">
         <div className="flex items-center gap-2 text-muted-foreground">
           <CheckCircle2 className="h-4 w-4 text-status-ok" />
           <span className="text-xs font-semibold">当前已是最新版本</span>
@@ -14,7 +14,7 @@ export function UpdateBanner() {
         <button
           type="button"
           onClick={checkForUpdates}
-          className="flex items-center gap-1.5 rounded-xl border border-border/80 bg-background/60 px-3 py-1.5 text-xs font-semibold text-foreground transition-all duration-150 hover:bg-muted active:scale-95 shadow-xs"
+          className="flex items-center gap-1.5 rounded-full border border-white/60 dark:border-white/12 bg-white/55 dark:bg-white/[0.08] px-3.5 py-1.5 text-xs font-semibold text-foreground transition-all duration-150 hover:bg-white/80 dark:hover:bg-white/14 active:scale-95 shadow-xs"
         >
           <RefreshCw className="h-3.5 w-3.5 text-primary" />
           <span>检查更新</span>
@@ -24,7 +24,7 @@ export function UpdateBanner() {
   }
 
   return (
-    <div className="mb-4 rounded-2xl border border-border/80 bg-background/60 p-4 backdrop-blur-md shadow-sm">
+    <div className="surface-card relative rounded-3xl p-4.5">
       {state.status === 'checking' && (
         <div className="flex items-center gap-3 text-muted-foreground">
           <RefreshCw className="h-4 w-4 animate-spin text-primary" />

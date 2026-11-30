@@ -87,9 +87,9 @@ export function CustomSelect<T extends string = string>({
       <button
         type="button"
         className={`
-          flex w-full items-center justify-between rounded-xl
-          border border-border/80 bg-background/60 p-3.5 text-sm font-semibold text-foreground
-          backdrop-blur-md transition-all duration-200 hover:border-primary/50 hover:bg-background/90
+          flex w-full items-center justify-between rounded-2xl
+          border border-white/60 dark:border-white/12 bg-white/50 dark:bg-white/[0.06] p-3.5 text-sm font-semibold text-foreground
+          backdrop-blur-md transition-all duration-200 hover:border-primary/50 hover:bg-white/75 dark:hover:bg-white/[0.1]
           active:scale-[0.99] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/30
         `}
         onClick={() => (open ? startClosing() : setOpen(true))}
@@ -110,9 +110,7 @@ export function CustomSelect<T extends string = string>({
         <div
           role="listbox"
           className={`
-            absolute z-50 mt-1.5 w-full overflow-hidden rounded-2xl
-            border border-border/80 bg-popover/90 shadow-[0_16px_40px_rgba(0,0,0,0.25)]
-            backdrop-blur-2xl
+            surface-glass-floating absolute z-50 mt-2 w-full overflow-hidden rounded-3xl
             ${closing ? 'animate-[fade-out_150ms_ease-in_forwards]' : 'animate-[fade-in_150ms_ease-out]'}
           `}
         >

@@ -64,18 +64,18 @@ export function QuickAudioControl() {
 
   return (
     <div
-      className="mt-3.5 pt-3 border-t border-border/50 flex flex-col gap-2 animate-[fade-in_200ms_ease-out]"
+      className="mt-3.5 pt-3.5 border-t border-white/40 dark:border-white/[0.08] flex flex-col gap-2.5 animate-[fade-in_200ms_ease-out]"
       aria-label="快速音频控制"
     >
       <div className="flex items-center justify-between text-xs">
-        <div className="flex items-center gap-1.5 font-medium text-foreground">
+        <div className="flex items-center gap-2 font-medium text-foreground">
           <button
             type="button"
             onClick={toggleMute}
-            className={`flex h-7 w-7 items-center justify-center rounded-lg transition-colors ${
+            className={`flex h-7.5 w-7.5 items-center justify-center rounded-full border backdrop-blur-md transition-all duration-200 active:scale-90 ${
               isMuted
-                ? 'bg-destructive/15 text-destructive hover:bg-destructive/25'
-                : 'bg-primary/10 text-primary hover:bg-primary/20'
+                ? 'border-destructive/30 bg-destructive/15 text-destructive hover:bg-destructive/25'
+                : 'border-primary/25 bg-primary/12 text-primary hover:bg-primary/20 shadow-[inset_0_1px_0_rgba(255,255,255,0.4)]'
             }`}
             aria-label={isMuted ? '取消静音' : '快速静音'}
             title={isMuted ? '取消静音' : '快速静音'}
@@ -91,7 +91,7 @@ export function QuickAudioControl() {
           <button
             type="button"
             onClick={handleReset}
-            className="inline-flex items-center gap-1 rounded-md bg-muted/40 hover:bg-muted px-2 py-0.5 text-[11px] font-mono text-muted-foreground hover:text-foreground transition-all"
+            className="inline-flex items-center gap-1 rounded-full border border-white/50 dark:border-white/10 bg-white/45 dark:bg-white/[0.06] hover:bg-white/70 dark:hover:bg-white/12 px-2.5 py-0.5 text-[11px] font-mono text-muted-foreground hover:text-foreground transition-all active:scale-95"
             aria-label="重置增益为 0dB"
           >
             <RotateCcw className="h-3 w-3" />
@@ -100,7 +100,7 @@ export function QuickAudioControl() {
         )}
       </div>
 
-      <div className="flex items-center gap-3">
+      <div className="flex items-center gap-3 py-0.5">
         <input
           type="range"
           min={MIN_DB}
@@ -108,7 +108,12 @@ export function QuickAudioControl() {
           step={STEP}
           value={localDb}
           onChange={(e) => applyGain(parseFloat(e.target.value))}
-          className="h-1.5 w-full cursor-pointer appearance-none rounded-full bg-muted/60 accent-primary"
+          className="gain-slider w-full cursor-pointer"
+          style={
+            {
+              '--zero-pos': `${((0 - MIN_DB) / (MAX_DB - MIN_DB)) * 100}%`,
+            } as React.CSSProperties
+          }
           aria-label="输出音量增益滑块"
         />
       </div>

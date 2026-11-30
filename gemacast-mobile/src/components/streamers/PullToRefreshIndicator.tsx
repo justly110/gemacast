@@ -42,7 +42,7 @@ export function PullToRefreshIndicator({
         transition: pull === 0 && !refreshing ? 'transform 200ms ease, opacity 200ms ease' : 'none',
       }}
     >
-      <span className="flex h-9 w-9 items-center justify-center rounded-full border border-border/80 bg-background/80 backdrop-blur-xl shadow-md">
+      <span className="surface-glass-floating relative flex h-9.5 w-9.5 items-center justify-center rounded-full">
         <RefreshCw
           className={`h-4.5 w-4.5 text-primary ${refreshing ? 'animate-spin' : ''}`}
           style={

@@ -46,22 +46,22 @@ export function StreamerCard({
   return (
     <li
       className={`
-        surface-card relative flex items-center justify-between gap-4 rounded-2xl
+        surface-card relative flex items-center justify-between gap-4 rounded-3xl
         p-4.5 transition-all duration-300 animate-[fade-in_250ms_ease-out]
         ${hasSource ? 'flex-wrap' : ''}
         ${
           isConnected
-            ? 'z-10 border-primary/50 shadow-[0_8px_32px_rgba(2,132,199,0.18)] dark:shadow-[0_8px_36px_rgba(56,189,248,0.22)]'
+            ? 'z-10 border-primary/50 shadow-[0_12px_36px_-6px_rgba(2,132,199,0.28)] dark:shadow-[0_12px_40px_-6px_rgba(56,189,248,0.3)]'
             : 'z-0 hover:border-primary/40'
         }
       `}
     >
-      {/* 顶部高光微细反光条 */}
+      {/* 顶部液态高光微细反光条 */}
       <div
-        className={`pointer-events-none absolute inset-x-0 top-0 h-[1px] transition-opacity duration-300 ${
+        className={`pointer-events-none absolute inset-x-4 top-0 h-[1px] transition-opacity duration-300 ${
           isConnected
-            ? 'bg-gradient-to-r from-transparent via-primary/50 to-transparent opacity-100'
-            : 'bg-gradient-to-r from-transparent via-white/30 to-transparent opacity-0 hover:opacity-100 dark:via-white/10'
+            ? 'bg-gradient-to-r from-transparent via-primary/70 to-transparent opacity-100'
+            : 'bg-gradient-to-r from-transparent via-white/70 to-transparent opacity-60 dark:via-white/25'
         }`}
       />
 
@@ -70,11 +70,11 @@ export function StreamerCard({
       >
         <div
           className={`
-            flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border transition-all duration-300
+            flex h-11.5 w-11.5 shrink-0 items-center justify-center rounded-2xl border backdrop-blur-md transition-all duration-300
             ${
               isConnected
-                ? 'border-primary/40 bg-primary/15 text-primary shadow-[0_0_16px_rgba(2,132,199,0.25)] dark:shadow-[0_0_20px_rgba(56,189,248,0.3)]'
-                : 'border-border/60 bg-muted/30 text-muted-foreground'
+                ? 'border-primary/40 bg-primary/15 text-primary shadow-[0_0_18px_rgba(2,132,199,0.28),inset_0_1px_0_rgba(255,255,255,0.45)] dark:shadow-[0_0_22px_rgba(56,189,248,0.32),inset_0_1px_0_rgba(255,255,255,0.2)]'
+                : 'border-white/55 dark:border-white/10 bg-white/45 dark:bg-white/[0.06] text-muted-foreground shadow-[inset_0_1px_0_rgba(255,255,255,0.5)] dark:shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]'
             }
           `}
         >
@@ -113,13 +113,13 @@ export function StreamerCard({
           type="button"
           disabled={isDisabled}
           className={`
-            relative inline-flex shrink-0 items-center justify-center whitespace-nowrap rounded-xl border px-4 py-2 text-xs font-bold transition-all duration-200 active:scale-[0.97]
+            relative inline-flex shrink-0 items-center justify-center whitespace-nowrap rounded-full border px-4.5 py-2 text-xs font-bold transition-all duration-200 active:scale-[0.96]
             ${showLoading ? 'pointer-events-none' : ''}
             ${isDisabled && !showLoading ? 'opacity-40 pointer-events-none' : ''}
             ${
               isConnected
-                ? 'border-destructive/40 bg-destructive/15 text-destructive backdrop-blur-md hover:bg-destructive hover:text-destructive-foreground shadow-[0_2px_12px_rgba(239,68,68,0.15)]'
-                : 'border-border/80 bg-background/60 text-foreground backdrop-blur-md hover:border-primary/50 hover:bg-primary hover:text-primary-foreground shadow-sm'
+                ? 'border-destructive/40 bg-destructive/15 text-destructive backdrop-blur-md hover:bg-destructive hover:text-destructive-foreground shadow-[0_4px_14px_rgba(239,68,68,0.18),inset_0_1px_0_rgba(255,255,255,0.3)]'
+                : 'border-white/70 dark:border-white/15 bg-white/65 dark:bg-white/[0.08] text-foreground backdrop-blur-md hover:border-primary/50 hover:bg-primary hover:text-primary-foreground shadow-[0_4px_12px_rgba(15,23,42,0.06),inset_0_1px_0_rgba(255,255,255,0.7)] dark:shadow-[0_4px_12px_rgba(0,0,0,0.25),inset_0_1px_0_rgba(255,255,255,0.16)]'
             }
           `}
           onClick={() => {
@@ -142,7 +142,7 @@ export function StreamerCard({
           <button
             type="button"
             disabled={isDisabled}
-            className="inline-flex shrink-0 items-center justify-center rounded-xl border border-primary/30 bg-primary/15 p-2 text-primary backdrop-blur-md transition-all duration-200 hover:bg-primary hover:text-primary-foreground active:scale-[0.95] shadow-[0_2px_12px_rgba(2,132,199,0.2)]"
+            className="inline-flex h-8.5 w-8.5 shrink-0 items-center justify-center rounded-full border border-primary/35 bg-primary/15 text-primary backdrop-blur-md transition-all duration-200 hover:bg-primary hover:text-primary-foreground active:scale-[0.94] shadow-[0_4px_14px_rgba(2,132,199,0.22),inset_0_1px_0_rgba(255,255,255,0.4)]"
             onClick={() => {
               triggerHaptic('light');
               onPlayPause();

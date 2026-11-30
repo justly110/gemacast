@@ -31,8 +31,8 @@ export function Toggle({
           ${disabled ? 'pointer-events-none opacity-40' : ''}
           ${
             checked
-              ? 'border-primary/40 bg-primary/20 shadow-[0_0_12px_rgba(2,132,199,0.2)] dark:shadow-[0_0_16px_rgba(56,189,248,0.25)]'
-              : 'border-border/70 bg-muted/40'
+              ? 'border-primary/45 bg-primary/20 shadow-[0_0_14px_rgba(2,132,199,0.22),inset_0_1px_0_rgba(255,255,255,0.35)] dark:shadow-[0_0_18px_rgba(56,189,248,0.28)]'
+              : 'border-white/60 dark:border-white/12 bg-white/45 dark:bg-white/[0.06] shadow-[inset_0_1px_2px_rgba(15,23,42,0.05)]'
           }
         `}
       >
