@@ -21,7 +21,6 @@ export function BottomNav({ activeTab, onTabChange }: BottomNavProps) {
   } | null>(null);
 
   const handleTab = (tab: TabId) => {
-    if (tab === activeTab) return;
     triggerHaptic('light');
     onTabChange(tab);
   };
