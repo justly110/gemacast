@@ -35,7 +35,7 @@ fn tooltip_device_line(count: usize, name: Option<&str>) -> String {
 
 /// Load the tray icon from the embedded PNG.
 fn load_icon() -> Result<Icon, Box<dyn std::error::Error>> {
-    let image_bytes = include_bytes!("../../gemacast-mobile/src-tauri/icons/gemacast-pc.png");
+    let image_bytes = include_bytes!("../../gemacast-mobile/src-tauri/icons/tray-icon.png");
     let image = image::load_from_memory(image_bytes)?.into_rgba8();
     let (width, height) = image.dimensions();
     let rgba = image.into_raw();
