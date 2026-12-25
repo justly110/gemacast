@@ -662,7 +662,7 @@ mod linux_fifo {
             let dir = std::env::temp_dir();
             let counter = FIFO_COUNTER.fetch_add(1, Ordering::Relaxed) as u64;
             let ours = fifo_path_for_session(&dir, std::process::id(), counter);
-            let other = dir.join(format!("not-gemacast-fifo-{}-{}", std::process::id(), counter));
+            let other = dir.join(format!("not-gemacast-mic-fifo-{}-{}", std::process::id(), counter));
             assert!(Command::new("mkfifo")
                 .arg("-m")
                 .arg("600")
