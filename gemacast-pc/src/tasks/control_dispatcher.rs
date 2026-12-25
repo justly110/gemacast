@@ -1697,7 +1697,7 @@ mod tests {
         let audio = Arc::new(MockAudioController::new());
         let authorizer = SessionAuthorizer::default();
         let dispatcher = direction_test_dispatcher(
-            registry,
+            registry.clone(),
             Arc::new(MockTrayNotifier::new()),
             audio.clone(),
             mic.clone(),
