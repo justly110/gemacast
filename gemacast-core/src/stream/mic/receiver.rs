@@ -368,37 +368,35 @@ async fn handle_adb_connection(weak: Weak<Inner>, mut socket: TcpStream) {
         return;
     };
     if !authorize_adb_mic_handshake(&inner.authorizer, &hs) {
-        drop(inner);
         let _ = socket.shutdown().await;
         return;
     }
 
     let mut stop_rx = {
-        let mut sessions = match inner.sessions.lock() {
-            Ok(guard) => guard,
-            Err(_) => {
-                drop(inner);
-                let _ = socket.shutdown().await;
-                return;
-            }
-        };
-        let Some(entry) = sessions.get_mut(&hs.device_id) else {
-            drop(sessions);
-            drop(inner);
+        let sessions_result = inner.sessions.lock();
+        let Ok(mut sessions) = sessions_result else {
             let _ = socket.shutdown().await;
             return;
         };
-        if entry.generation != hs.generation.0
-            || entry.mode != ConnectionMode::Adb
-            || entry.tcp_connected
-        {
-            drop(sessions);
-            drop(inner);
+        let mut should_reject = false;
+        let mut stop_rx_opt = None;
+        match sessions.get_mut(&hs.device_id) {
+            Some(entry)
+                if entry.generation == hs.generation.0
+                    && entry.mode == ConnectionMode::Adb
+                    && !entry.tcp_connected =>
+            {
+                entry.tcp_connected = true;
+                stop_rx_opt = Some(entry.stop_tx.subscribe());
+            }
+            _ => should_reject = true,
+        }
+        drop(sessions);
+        if should_reject {
             let _ = socket.shutdown().await;
             return;
         }
-        entry.tcp_connected = true;
-        entry.stop_tx.subscribe()
+        stop_rx_opt.unwrap_or_else(|| watch::channel(false).1)
     };
 
     let mut tick = tokio::time::interval(Duration::from_millis(250));
@@ -1013,7 +1011,7 @@ mod tests {
         let manager = make_manager(authorizer, Arc::new(factory)).await;
         let (_, adb_addr) = manager.local_addrs();
 
-        for (dev, tok, gen) in [
+        for (dev, tok, session_gen) in [
             (&device_a, &token_a, gen_a),
             (&device_b, &token_b, gen_b),
         ] {
@@ -1023,7 +1021,7 @@ mod tests {
                     mode: ConnectionMode::Adb,
                     remote_addr: "127.0.0.1:23561".parse().unwrap(),
                     session_token: tok.clone(),
-                    session_generation: gen,
+                    session_generation: session_gen,
                 })
                 .await
                 .unwrap();

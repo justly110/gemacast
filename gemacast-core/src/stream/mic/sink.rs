@@ -119,7 +119,7 @@ fn create_windows_sink(
         .supported_output_configs()
         .map_err(|e| format!("failed to query VB-CABLE supported output configs: {e}"))?
         .collect();
-    let supports_48k_stereo = |range: &&cpal::SupportedStreamConfigRange| {
+    let supports_48k_stereo = |range: &cpal::SupportedStreamConfigRange| {
         range.channels() == OPUS_CHANNELS
             && range.min_sample_rate() <= OPUS_SAMPLE_RATE
             && range.max_sample_rate() >= OPUS_SAMPLE_RATE
