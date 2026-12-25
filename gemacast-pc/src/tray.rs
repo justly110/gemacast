@@ -182,6 +182,7 @@ impl TrayManager {
             proxy_socks5_item,
             proxy_custom_item,
             check_update_menu_item,
+            settings_menu_item,
             launch_on_startup_item,
             update_menu_item: None,
             update_separator: None,

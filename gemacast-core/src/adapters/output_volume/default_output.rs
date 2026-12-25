@@ -22,7 +22,7 @@ use windows::Win32::System::Com::{
     StructuredStorage::PropVariantClear,
 };
 use windows::Win32::System::Variant::VT_LPWSTR;
-use windows::core::{ComInterface, GUID, HRESULT, IUnknown, PCWSTR, interface};
+use windows::core::{ComInterface, GUID, HRESULT, IUnknown, IUnknown_Vtbl, Interface, PCWSTR, interface};
 
 const POLICY_CONFIG_CLIENT: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
 
@@ -184,8 +184,10 @@ unsafe fn set_default_endpoint(id: &str) -> Result<(), String> {
         .map_err(|e| format!("IPolicyConfig 接口转换失败: {e}"))?;
     let id = windows::core::HSTRING::from(id);
     for role in [eConsole, eMultimedia, eCommunications] {
-        unsafe { policy.SetDefaultEndpoint(PCWSTR(id.as_ptr()), role) }
-            .map_err(|e| format!("切换默认输出失败: {e}"))?;
+        let hr = unsafe { policy.SetDefaultEndpoint(PCWSTR(id.as_ptr()), role) };
+        if hr.is_err() {
+            return Err(format!("切换默认输出失败: {hr:?}"));
+        }
     }
     Ok(())
 }

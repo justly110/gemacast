@@ -139,7 +139,6 @@ pub fn run() {
                     tray_event,
                     &mut tray_manager,
                     &command_tx,
-                    &proxy_for_events,
                     control_flow,
                     &mut pending_installer,
                 );
@@ -318,6 +317,8 @@ fn handle_tray_event(
         TrayEvent::StateSnapshot(state) => {
             #[cfg(target_os = "windows")]
             crate::ui::apply_state(&state);
+            #[cfg(not(target_os = "windows"))]
+            let _ = state;
         }
         TrayEvent::VirtualOutputWarning(message) => {
             std::thread::spawn(move || {

@@ -512,19 +512,14 @@ impl AudioService {
             && let Ok(ip_addr) = ip.parse::<IpAddr>()
         {
             let client = self.client_factory.create(ip_addr);
-            match client
+            if let Err(error) = client
                 .disconnect(DeviceId(device_id), StreamDirection::PhoneToPc)
                 .await
             {
-                Ok(()) => {
-                    self.clear_auto_paused_playback();
-                }
-                Err(error) => {
-                    // PC may already have dropped the session; still stop local
-                    // capture immediately instead of leaving the mic hot.
-                    tracing::warn!("[AudioService] Failed to disconnect microphone session on PC: {error}");
-                    disconnect_error = Some(format!("通知电脑结束麦克风会话失败：{error}"));
-                }
+                // PC may already have dropped the session; still stop local
+                // capture immediately instead of leaving the mic hot.
+                tracing::warn!("[AudioService] Failed to disconnect microphone session on PC: {error}");
+                disconnect_error = Some(format!("通知电脑结束麦克风会话失败：{error}"));
             }
         }
 

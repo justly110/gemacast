@@ -116,23 +116,17 @@ struct BackgroundEngine {
     ws_connections: WsConnectionMap,
     authorizer: SessionAuthorizer,
     trusted_devices: TrustedDeviceStore,
-    pc_identity: crate::pc_identity::PcIdentity,
     event_loop_proxy: EventLoopProxy<TrayEvent>,
 }
 
 impl BackgroundEngine {
     fn new(event_loop_proxy: EventLoopProxy<TrayEvent>) -> Self {
-        let pc_identity = crate::pc_identity::PcIdentity::load_default().unwrap_or_else(|error| {
-            tracing::error!("[BackgroundEngine] Failed to load PC identity: {error}");
-            std::process::exit(1);
-        });
         Self {
             registry: Arc::new(SharedMapDeviceRegistry::new()),
             is_broadcasting: Arc::new(AtomicBool::new(true)),
             ws_connections: Arc::new(Mutex::new(Default::default())),
             authorizer: SessionAuthorizer::default(),
             trusted_devices: TrustedDeviceStore::load_default(),
-            pc_identity,
             event_loop_proxy,
         }
     }
@@ -208,7 +202,7 @@ impl BackgroundEngine {
 
         PcUiState {
             version: env!("CARGO_PKG_VERSION").to_string(),
-            is_broadcasting: is_broadcasting.load(Ordering::Relaxed),
+            is_broadcasting: is_broadcasting.load(std::sync::atomic::Ordering::Relaxed),
             pc_device_id: pc_identity.device_id().0.clone(),
             pc_certificate_fingerprint: pc_identity.fingerprint().to_string(),
             local_ip: gemacast_core::network::interface::get_local_ip()
@@ -465,6 +459,7 @@ impl EngineWithAdapters {
             streamer_id,
             device_name,
             pc_certificate_fingerprint,
+            pc_identity,
             tls_config,
         })
     }
@@ -501,6 +496,7 @@ struct EngineReady {
     _mdns_broadcaster: Option<gemacast_core::discovery::MdnsBroadcaster>,
     presence_provider: Arc<PcPresenceProvider>,
     streamer_id: DeviceId,
+    pc_identity: crate::pc_identity::PcIdentity,
     device_name: String,
     pc_certificate_fingerprint: String,
     tls_config: Arc<rustls::ServerConfig>,
