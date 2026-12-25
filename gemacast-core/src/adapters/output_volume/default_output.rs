@@ -12,17 +12,17 @@
 
 use std::ffi::c_void;
 
-use windows::Win32::Foundation::PROPERTYKEY;
+use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
 use windows::Win32::Media::Audio::{
     DEVICE_STATE_ACTIVE, ERole, IMMDevice, IMMDeviceEnumerator, MMDeviceEnumerator, eCommunications,
     eConsole, eMultimedia, eRender,
 };
 use windows::Win32::System::Com::{
-    CLSCTX_ALL, CoCreateInstance, CoInitializeEx, CoTaskMemFree, COINIT_MULTITHREADED, STGM_READ,
+    CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree, STGM_READ,
     StructuredStorage::PropVariantClear,
 };
 use windows::Win32::System::Variant::VT_LPWSTR;
-use windows::core::{GUID, HRESULT, IUnknown, Interface, PCWSTR, interface};
+use windows::core::{ComInterface, GUID, HRESULT, IUnknown, PCWSTR, interface};
 
 const POLICY_CONFIG_CLIENT: GUID = GUID::from_u128(0x870af99c_171d_4f9e_af0d_e63df40c2bc9);
 
@@ -51,14 +51,14 @@ unsafe trait IPolicyConfig: IUnknown {
         &self,
         device: PCWSTR,
         store: i32,
-        key: *const PROPERTYKEY,
+        key: *const windows::core::GUID,
         value: *mut c_void,
     ) -> HRESULT;
     fn SetPropertyValue(
         &self,
         device: PCWSTR,
         store: i32,
-        key: *const PROPERTYKEY,
+        key: *const windows::core::GUID,
         value: *mut c_void,
     ) -> HRESULT;
     fn SetDefaultEndpoint(&self, device: PCWSTR, role: ERole) -> HRESULT;
@@ -95,7 +95,7 @@ pub fn virtual_output_warning(name: &str) -> String {
 }
 
 unsafe fn enumerator() -> Option<IMMDeviceEnumerator> {
-    let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
     unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) }.ok()
 }
 
@@ -109,8 +109,6 @@ unsafe fn endpoint_id(device: &IMMDevice) -> Option<String> {
 }
 
 unsafe fn endpoint_name(device: &IMMDevice) -> Option<String> {
-    use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
-
     unsafe {
         let store = device.OpenPropertyStore(STGM_READ).ok()?;
         let mut value = store.GetValue(&PKEY_Device_FriendlyName).ok()?;
@@ -142,10 +140,10 @@ pub fn default_render_endpoint() -> Option<RenderEndpoint> {
 
 /// Returns all active render endpoints, excluding the given endpoint id.
 pub fn active_render_endpoints() -> Vec<RenderEndpoint> {
-    let Some(enumerator) = unsafe { enumerator() } else {
+    let Some(enumerator) = (unsafe { enumerator() }) else {
         return Vec::new();
     };
-    let Ok(collection) = unsafe { enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) }
+    let Ok(collection) = (unsafe { enumerator.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE) })
     else {
         return Vec::new();
     };

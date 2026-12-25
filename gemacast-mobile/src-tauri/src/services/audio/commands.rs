@@ -108,8 +108,8 @@ pub async fn set_microphone_muted(
 #[tauri::command]
 pub async fn get_microphone_status(
     state: State<'_, AppState>,
-) -> MicrophoneSessionStatus {
-    state.audio.microphone_status().await
+) -> Result<MicrophoneSessionStatus, String> {
+    Ok(state.audio.microphone_status().await)
 }
 
 #[tauri::command]
