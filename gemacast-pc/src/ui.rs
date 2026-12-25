@@ -307,7 +307,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
         }
         WM_COMMAND => {
             let id = (wparam & 0xFFFF) as isize;
-            let notification = (wparam >> 16) as u16;
+            let notification = (wparam >> 16) as u32;
             if notification == BN_CLICKED {
                 match id {
                     IDC_CLOSE => {
