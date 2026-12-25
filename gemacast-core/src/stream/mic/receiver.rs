@@ -357,6 +357,22 @@ async fn run_adb_accept_loop(weak: Weak<Inner>, listener: TcpListener) {
     }
 }
 
+fn try_acquire_adb_connection(
+    inner: &Inner,
+    hs: &crate::network::adb::mic_handshake::AdbMicHandshake,
+) -> Option<watch::Receiver<bool>> {
+    let mut sessions = inner.sessions.lock().ok()?;
+    let entry = sessions.get_mut(&hs.device_id)?;
+    if entry.generation != hs.generation.0
+        || entry.mode != ConnectionMode::Adb
+        || entry.tcp_connected
+    {
+        return None;
+    }
+    entry.tcp_connected = true;
+    Some(entry.stop_tx.subscribe())
+}
+
 async fn handle_adb_connection(weak: Weak<Inner>, mut socket: TcpStream) {
     let Ok(hs) = read_adb_mic_handshake(&mut socket).await else {
         let _ = socket.shutdown().await;
@@ -372,31 +388,9 @@ async fn handle_adb_connection(weak: Weak<Inner>, mut socket: TcpStream) {
         return;
     }
 
-    let mut stop_rx = {
-        let sessions_result = inner.sessions.lock();
-        let Ok(mut sessions) = sessions_result else {
-            let _ = socket.shutdown().await;
-            return;
-        };
-        let mut should_reject = false;
-        let mut stop_rx_opt = None;
-        match sessions.get_mut(&hs.device_id) {
-            Some(entry)
-                if entry.generation == hs.generation.0
-                    && entry.mode == ConnectionMode::Adb
-                    && !entry.tcp_connected =>
-            {
-                entry.tcp_connected = true;
-                stop_rx_opt = Some(entry.stop_tx.subscribe());
-            }
-            _ => should_reject = true,
-        }
-        drop(sessions);
-        if should_reject {
-            let _ = socket.shutdown().await;
-            return;
-        }
-        stop_rx_opt.unwrap_or_else(|| watch::channel(false).1)
+    let Some(mut stop_rx) = try_acquire_adb_connection(&inner, &hs) else {
+        let _ = socket.shutdown().await;
+        return;
     };
 
     let mut tick = tokio::time::interval(Duration::from_millis(250));
