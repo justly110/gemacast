@@ -74,6 +74,7 @@ pub fn spawn_device_watchdog(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gemacast_core::domain::types::DeviceId;
     use crate::testing::mocks::{
         AudioCall, MicrophoneCall, MockAudioController, MockDeviceRegistry,
         MockMicrophoneController, MockTrayNotifier, TrayCall,

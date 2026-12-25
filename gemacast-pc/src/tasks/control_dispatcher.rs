@@ -301,7 +301,6 @@ impl ControlDispatcher {
                                 device_id.clone(),
                                 device_name.clone(),
                                 audio_addr,
-                                remote_addr,
                                 None,
                             );
                             Ok(())
@@ -544,7 +543,6 @@ pub async fn register_device(
         device_id,
         device_name,
         audio_addr,
-        remote_addr,
         transport,
     );
     Ok(())
@@ -556,7 +554,6 @@ fn register_device_presence(
     device_id: DeviceId,
     device_name: String,
     audio_addr: SocketAddr,
-    remote_addr: SocketAddr,
     transport: Option<gemacast_core::domain::types::TransportType>,
 ) {
     let device = DiscoveredDevice::from_presence(
