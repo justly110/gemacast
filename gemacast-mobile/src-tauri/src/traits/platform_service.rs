@@ -51,4 +51,10 @@ pub trait PlatformService: Send + Sync {
 
     /// Set or clear the streaming-active flag file in the app cache directory.
     fn set_streaming_flag(&self, active: bool);
+
+    /// Ask Android for RECORD_AUDIO before starting microphone capture.
+    fn request_microphone_permission(&self) -> Result<(), String>;
+
+    /// Synchronize the Android microphone foreground service state.
+    fn sync_microphone_service(&self, active: bool) -> Result<(), String>;
 }

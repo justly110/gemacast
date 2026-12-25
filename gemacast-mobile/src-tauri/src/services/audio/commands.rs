@@ -1,6 +1,6 @@
 use crate::state::AppState;
-use crate::traits::{ConnectParams, ResumeParams};
-use gemacast_core::domain::types::{DeviceId, TransportType};
+use crate::traits::{ConnectParams, MicrophoneConnectParams, MicrophoneSessionStatus, ResumeParams};
+use gemacast_core::domain::types::{ConnectionMode, DeviceId, TransportType};
 use tauri::State;
 
 #[tauri::command]
@@ -53,6 +53,63 @@ pub async fn connect_to_streamer(
             phone_network_link: Some(phone_link),
         })
         .await
+}
+
+#[tauri::command]
+pub async fn start_microphone_to_pc(
+    ip: String,
+    device_id: String,
+    device_name: String,
+    mode: ConnectionMode,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    tracing::info!(
+        "[Cmd] start_microphone_to_pc: ip={}, device={}, mode={:?}",
+        ip,
+        device_id,
+        mode,
+    );
+    let mode_str = match mode {
+        ConnectionMode::Adb => "adb",
+        ConnectionMode::Usb => "usb",
+        ConnectionMode::Wifi => "wifi",
+    };
+    let phone_network_link = crate::services::discovery::service::detect_phone_link(
+        state.network.as_ref(),
+        state.platform.as_ref(),
+        mode_str,
+    );
+
+    state
+        .audio
+        .start_microphone_to_pc(MicrophoneConnectParams {
+            ip,
+            device_id: DeviceId(device_id),
+            device_name,
+            mode,
+            phone_network_link: Some(phone_network_link),
+        })
+        .await
+}
+
+#[tauri::command]
+pub async fn stop_microphone_to_pc(state: State<'_, AppState>) -> Result<(), String> {
+    state.audio.stop_microphone_to_pc().await
+}
+
+#[tauri::command]
+pub async fn set_microphone_muted(
+    muted: bool,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    state.audio.set_microphone_muted(muted).await
+}
+
+#[tauri::command]
+pub async fn get_microphone_status(
+    state: State<'_, AppState>,
+) -> MicrophoneSessionStatus {
+    state.audio.microphone_status().await
 }
 
 #[tauri::command]

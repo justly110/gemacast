@@ -22,6 +22,9 @@ type StreamerCardProps = {
   onToggle: () => void;
   onPlayPause: () => void;
   onSourceChange: (source: AudioSource) => void;
+  onPlayPcSound?: () => void;
+  onStartMicrophone?: () => void;
+  microphoneBusy?: boolean;
 };
 
 export function StreamerCard({
@@ -38,17 +41,21 @@ export function StreamerCard({
   onToggle,
   onPlayPause,
   onSourceChange,
+  onPlayPcSound,
+  onStartMicrophone,
+  microphoneBusy = false,
 }: StreamerCardProps) {
   const isAdb = streamer.addr.startsWith('127.0.0.1');
   const showLoading = isLoading && (isConnected || isConnecting);
   const hasSource = isConnected && (audioSources.length > 0 || processList.length > 0);
+  const showDirections = Boolean(onPlayPcSound && onStartMicrophone);
 
   return (
     <li
       className={`
         surface-card relative flex items-center justify-between gap-4 rounded-3xl
         p-4.5 transition-all duration-300 animate-[fade-in_250ms_ease-out]
-        ${hasSource ? 'flex-wrap' : ''}
+        ${hasSource || showDirections ? 'flex-wrap' : ''}
         ${
           isConnected
             ? 'z-10 border-primary/50 shadow-[0_12px_36px_-6px_rgba(2,132,199,0.28)] dark:shadow-[0_12px_40px_-6px_rgba(56,189,248,0.3)]'
@@ -155,6 +162,33 @@ export function StreamerCard({
           </button>
         )}
       </div>
+
+      {showDirections && (
+        <div className="flex w-full basis-full items-center gap-2 border-t border-white/35 pt-3 dark:border-white/10">
+          <button
+            type="button"
+            disabled={isDisabled || microphoneBusy}
+            onClick={() => {
+              triggerHaptic('light');
+              onPlayPcSound?.();
+            }}
+            className="inline-flex flex-1 items-center justify-center rounded-full border border-white/60 bg-white/45 px-3 py-2 text-xs font-semibold text-foreground backdrop-blur-md transition-all duration-200 hover:bg-primary/15 active:scale-[0.97] disabled:opacity-40 dark:border-white/15 dark:bg-white/[0.06]"
+          >
+            播放电脑声音
+          </button>
+          <button
+            type="button"
+            disabled={isDisabled || microphoneBusy}
+            onClick={() => {
+              triggerHaptic('light');
+              onStartMicrophone?.();
+            }}
+            className="inline-flex flex-1 items-center justify-center rounded-full border border-primary/35 bg-primary/15 px-3 py-2 text-xs font-semibold text-primary backdrop-blur-md transition-all duration-200 hover:bg-primary/25 active:scale-[0.97] disabled:opacity-40"
+          >
+            手机作为麦克风
+          </button>
+        </div>
+      )}
 
       {hasSource && (
         <ProcessSelect

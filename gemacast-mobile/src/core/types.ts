@@ -64,6 +64,15 @@ export enum ConnectionMode {
   Usb = 'usb',
   Adb = 'adb',
 }
+export type MicrophoneStatus = {
+  active: boolean;
+  muted: boolean;
+  inputLevel: number;
+  deviceId: string | null;
+  deviceName: string | null;
+  mode: ConnectionMode | null;
+  ip: string | null;
+};
 
 export type JitterConfig = {
   minDepthMs: number;

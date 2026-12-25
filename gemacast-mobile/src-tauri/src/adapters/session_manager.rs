@@ -1,13 +1,62 @@
 use crate::traits::{
-    FrontendNotifier, SessionInfo, SessionManager, SessionParams, StreamerControlClientFactory,
+    FrontendNotifier, MicrophoneCaptureBackend, MicrophoneCaptureFactory, MicrophoneSessionParams,
+    MicrophoneSessionStatus, SessionInfo, SessionManager, SessionParams,
+    StreamerControlClientFactory,
 };
 use async_trait::async_trait;
 use gemacast_core::domain::types::{ConnectionMode, DeviceId, JitterConfig};
+use gemacast_core::stream::mic::MicrophoneCaptureConfig;
 use gemacast_core::stream::player::PlaybackControl;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, RwLock};
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
+
+/// Production microphone capture backend backed by `gemacast-core`.
+pub struct CoreMicrophoneCaptureFactory;
+
+struct CoreMicrophoneCaptureBackend(gemacast_core::stream::mic::MicrophoneCaptureHandle);
+
+impl MicrophoneCaptureBackend for CoreMicrophoneCaptureBackend {
+    fn stop(&self) {
+        self.0.stop();
+    }
+
+    fn set_muted(&self, muted: bool) {
+        self.0.set_muted(muted);
+    }
+
+    fn is_muted(&self) -> bool {
+        self.0.is_muted()
+    }
+
+    fn input_level(&self) -> f32 {
+        self.0.input_level()
+    }
+
+    fn is_active(&self) -> bool {
+        self.0.is_active()
+    }
+}
+
+impl MicrophoneCaptureFactory for CoreMicrophoneCaptureFactory {
+    fn start(
+        &self,
+        config: MicrophoneCaptureConfig,
+    ) -> Result<Box<dyn MicrophoneCaptureBackend>, String> {
+        let handle = gemacast_core::stream::mic::start_microphone_capture(config)?;
+        Ok(Box::new(CoreMicrophoneCaptureBackend(handle)))
+    }
+}
+
+struct ActiveMicrophoneSession {
+    backend: Box<dyn MicrophoneCaptureBackend>,
+    probe_task: Option<JoinHandle<()>>,
+    device_id: String,
+    device_name: String,
+    mode: ConnectionMode,
+    ip: String,
+}
 
 /// Internal session state, analogous to the old `state::ActiveSession`.
 struct ActiveSession {
@@ -34,6 +83,8 @@ pub struct TokioSessionManager {
     client_factory: Arc<dyn StreamerControlClientFactory>,
     session: tokio::sync::Mutex<Option<ActiveSession>>,
     ws_client_task: tokio::sync::Mutex<Option<JoinHandle<()>>>,
+    microphone_session: tokio::sync::Mutex<Option<ActiveMicrophoneSession>>,
+    microphone_factory: Arc<dyn MicrophoneCaptureFactory>,
 }
 
 impl TokioSessionManager {
@@ -46,13 +97,26 @@ impl TokioSessionManager {
             client_factory,
             session: tokio::sync::Mutex::new(None),
             ws_client_task: tokio::sync::Mutex::new(None),
+            microphone_session: tokio::sync::Mutex::new(None),
+            microphone_factory: Arc::new(CoreMicrophoneCaptureFactory),
         }
+    }
+
+    /// Override the microphone capture backend (used in host unit tests).
+    pub fn with_microphone_factory(
+        mut self,
+        factory: Arc<dyn MicrophoneCaptureFactory>,
+    ) -> Self {
+        self.microphone_factory = factory;
+        self
     }
 }
 
 #[async_trait]
 impl SessionManager for TokioSessionManager {
     async fn start_session(&self, params: SessionParams) -> Result<(), String> {
+        // Playback and microphone directions are mutually exclusive.
+        self.stop_microphone_session().await;
         // Tear down any existing session first
         self.stop_session().await;
 
@@ -226,6 +290,76 @@ impl SessionManager for TokioSessionManager {
             task.abort();
         }
     }
+
+    async fn start_microphone_session(
+        &self,
+        params: MicrophoneSessionParams,
+    ) -> Result<(), String> {
+        self.stop_session().await;
+        self.stop_microphone_session().await;
+
+        let backend = self.microphone_factory.start(MicrophoneCaptureConfig {
+            target_ip: params.target_ip,
+            mode: params.mode,
+            device_id: params.device_id.clone(),
+            session_token: params.session_token,
+            session_generation: params.session_generation,
+        })?;
+
+        // The PC device watchdog expires entries after 15s without a probe,
+        // so ADB loopback sessions need the heartbeat too.
+        let client = self.client_factory.create(params.target_ip);
+        let probe_task = tokio::spawn(run_probe_loop(
+            client,
+            DeviceId(params.device_id.to_string()),
+        ));
+
+        *self.microphone_session.lock().await = Some(ActiveMicrophoneSession {
+            backend,
+            probe_task: Some(probe_task),
+            device_id: params.device_id.to_string(),
+            device_name: params.device_name,
+            mode: params.mode,
+            ip: params.target_ip.to_string(),
+        });
+
+        Ok(())
+    }
+
+    async fn stop_microphone_session(&self) {
+        let entry = self.microphone_session.lock().await.take();
+        if let Some(entry) = entry {
+            if let Some(probe_task) = entry.probe_task {
+                probe_task.abort();
+            }
+            entry.backend.stop();
+        }
+    }
+
+    async fn set_microphone_muted(&self, muted: bool) -> Result<(), String> {
+        let guard = self.microphone_session.lock().await;
+        let entry = guard
+            .as_ref()
+            .ok_or_else(|| "no active microphone session".to_string())?;
+        entry.backend.set_muted(muted);
+        Ok(())
+    }
+
+    async fn microphone_session_status(&self) -> MicrophoneSessionStatus {
+        let guard = self.microphone_session.lock().await;
+        match guard.as_ref() {
+            Some(entry) => MicrophoneSessionStatus {
+                active: entry.backend.is_active(),
+                muted: entry.backend.is_muted(),
+                input_level: entry.backend.input_level(),
+                device_id: Some(entry.device_id.clone()),
+                device_name: Some(entry.device_name.clone()),
+                mode: Some(entry.mode),
+                ip: Some(entry.ip.clone()),
+            },
+            None => MicrophoneSessionStatus::default(),
+        }
+    }
 }
 
 /// Run the HTTPS probe heartbeat loop until cancelled.
@@ -246,5 +380,152 @@ async fn run_probe_loop(
         if let Err(e) = client.probe(Some(device_id.clone())).await {
             tracing::warn!("[Probe] Failed to probe streamer: {}", e);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::mocks::{
+        MockFrontendNotifier, MockStreamerControlClient, MockStreamerControlClientFactory,
+    };
+    use gemacast_core::control::SessionGeneration;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct FakeBackendState {
+        active: AtomicBool,
+        muted: AtomicBool,
+        level: AtomicU32,
+    }
+
+    struct FakeBackend(Arc<FakeBackendState>);
+
+    impl MicrophoneCaptureBackend for FakeBackend {
+        fn stop(&self) {
+            self.0.active.store(false, Ordering::Release);
+        }
+
+        fn set_muted(&self, muted: bool) {
+            self.0.muted.store(muted, Ordering::Release);
+        }
+
+        fn is_muted(&self) -> bool {
+            self.0.muted.load(Ordering::Acquire)
+        }
+
+        fn input_level(&self) -> f32 {
+            f32::from_bits(self.0.level.load(Ordering::Relaxed))
+        }
+
+        fn is_active(&self) -> bool {
+            self.0.active.load(Ordering::Acquire)
+        }
+    }
+
+    struct FakeFactory {
+        state: Arc<FakeBackendState>,
+        starts: Mutex<usize>,
+    }
+
+    impl MicrophoneCaptureFactory for FakeFactory {
+        fn start(
+            &self,
+            _config: MicrophoneCaptureConfig,
+        ) -> Result<Box<dyn MicrophoneCaptureBackend>, String> {
+            *self.starts.lock().unwrap() += 1;
+            self.state.active.store(true, Ordering::Release);
+            self.state.muted.store(false, Ordering::Release);
+            self.state.level.store(0.4f32.to_bits(), Ordering::Relaxed);
+            Ok(Box::new(FakeBackend(self.state.clone())))
+        }
+    }
+
+    fn mic_params() -> MicrophoneSessionParams {
+        MicrophoneSessionParams {
+            target_ip: "127.0.0.1".parse().unwrap(),
+            mode: ConnectionMode::Adb,
+            device_id: DeviceId("phone-1".into()),
+            device_name: "My Phone".into(),
+            session_token: "mic-token".into(),
+            session_generation: SessionGeneration(7),
+        }
+    }
+
+    fn make_manager() -> (TokioSessionManager, Arc<FakeBackendState>, Arc<Mutex<usize>>) {
+        let state = Arc::new(FakeBackendState::default());
+        let factory = Arc::new(FakeFactory {
+            state: state.clone(),
+            starts: Mutex::new(0),
+        });
+        let starts = factory.starts.clone();
+        let client = Arc::new(MockStreamerControlClient::new());
+        let manager = TokioSessionManager::new(
+            Arc::new(MockFrontendNotifier::new()),
+            Arc::new(MockStreamerControlClientFactory::new(client)),
+        )
+        .with_microphone_factory(factory);
+        (manager, state, starts)
+    }
+
+    #[tokio::test]
+    async fn microphone_session_tracks_mute_and_stops_backend() {
+        let (manager, state, starts) = make_manager();
+
+        manager.start_microphone_session(mic_params()).await.unwrap();
+        assert_eq!(*starts.lock().unwrap(), 1);
+
+        let status = manager.microphone_session_status().await;
+        assert!(status.active);
+        assert!(!status.muted);
+        assert_eq!(status.input_level, 0.4);
+        assert_eq!(status.device_id.as_deref(), Some("phone-1"));
+        assert_eq!(status.ip.as_deref(), Some("127.0.0.1"));
+        assert_eq!(status.mode, Some(ConnectionMode::Adb));
+        assert!(manager.session_info().await.is_none());
+
+        manager.set_microphone_muted(true).await.unwrap();
+        assert!(manager.microphone_session_status().await.muted);
+        assert!(state.muted.load(Ordering::Acquire));
+
+        manager.stop_microphone_session().await;
+        assert!(!state.active.load(Ordering::Acquire));
+        assert!(!manager.microphone_session_status().await.active);
+        assert!(manager.set_microphone_muted(true).await.is_err());
+        // Stop is idempotent.
+        manager.stop_microphone_session().await;
+        assert_eq!(*starts.lock().unwrap(), 1);
+    }
+
+    #[tokio::test]
+    async fn switching_between_microphone_and_playback_does_not_disguise_session() {
+        let (manager, state, starts) = make_manager();
+
+        manager.start_microphone_session(mic_params()).await.unwrap();
+        assert!(state.active.load(Ordering::Acquire));
+        assert!(manager.session_info().await.is_none());
+
+        // Switching to another microphone session stops the first capture.
+        manager.start_microphone_session(mic_params()).await.unwrap();
+        assert_eq!(*starts.lock().unwrap(), 2);
+        assert!(state.active.load(Ordering::Acquire));
+        assert!(manager.session_info().await.is_none());
+
+        manager.stop_microphone_session().await;
+        assert!(!state.active.load(Ordering::Acquire));
+        assert!(manager.session_info().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn status_keeps_metadata_when_capture_backend_stops_on_its_own() {
+        let (manager, state, _starts) = make_manager();
+
+        manager.start_microphone_session(mic_params()).await.unwrap();
+        state.active.store(false, Ordering::Release);
+
+        let status = manager.microphone_session_status().await;
+        assert!(!status.active);
+        assert_eq!(status.device_id.as_deref(), Some("phone-1"));
+        assert_eq!(status.ip.as_deref(), Some("127.0.0.1"));
     }
 }

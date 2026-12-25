@@ -14,7 +14,7 @@ $regKey = "HKLM:\SOFTWARE\EchaApriliyanto\Gemacast"
 # The block the installer excludes from ephemeral allocation. Mirrors
 # gemacast-core's Ports:: constants and Product.wxs's netsh custom actions.
 $reservedStart = 23555
-$reservedEnd = 23559
+$reservedEnd = 23561
 
 # Whether netsh reports our exclusion for one protocol. The table prints
 # "<start> <end>" per row, so both endpoints on one line is an exact match.

@@ -176,6 +176,34 @@ impl PlatformService for NativePlatformService {
             }
         }
     }
+
+    fn request_microphone_permission(&self) -> Result<(), String> {
+        #[cfg(target_os = "android")]
+        {
+            crate::services::discovery::native::call_native_request_microphone_permission(
+                &self.app_handle,
+            )
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            Ok(())
+        }
+    }
+
+    fn sync_microphone_service(&self, active: bool) -> Result<(), String> {
+        #[cfg(target_os = "android")]
+        {
+            crate::services::discovery::native::call_native_sync_microphone_service(
+                &self.app_handle,
+                active,
+            )
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = active;
+            Ok(())
+        }
+    }
 }
 
 pub struct PlatformDeviceAuthSigner {

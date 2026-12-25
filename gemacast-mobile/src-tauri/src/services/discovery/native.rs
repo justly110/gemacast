@@ -314,3 +314,63 @@ pub fn call_native_sync_service(
 
     Ok(())
 }
+
+/// Ask Android for RECORD_AUDIO without blocking the JNI callback on the
+/// Activity's permission result: the Activity launches the system dialog and
+/// returns `"PENDING"`, and this function polls for the result on the Rust side.
+pub fn call_native_request_microphone_permission(
+    app: &tauri::AppHandle,
+) -> Result<(), String> {
+    const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
+    const PERMISSION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(65);
+
+    let initial = call_native_string_method(app, "beginMicrophonePermissionRequest", None)?;
+    match initial.as_str() {
+        "GRANTED" => Ok(()),
+        "PENDING" => {
+            let started = std::time::Instant::now();
+            loop {
+                std::thread::sleep(POLL_INTERVAL);
+                let result = call_native_string_method(app, "pollMicrophonePermissionResult", None)?;
+                match result.as_str() {
+                    "GRANTED" => return Ok(()),
+                    "DENIED" => {
+                        return Err(
+                            "麦克风权限被拒绝，请在系统设置中允许 Gemacast 录音后重试".to_string()
+                        );
+                    }
+                    "PENDING" | "IDLE" if started.elapsed() < PERMISSION_TIMEOUT => {}
+                    "PENDING" | "IDLE" => {
+                        return Err("麦克风权限请求超时，请重试".to_string());
+                    }
+                    other => {
+                        return Err(format!("麦克风权限请求返回非预期结果: {other}"));
+                    }
+                }
+            }
+        }
+        other => Err(format!("麦克风权限请求返回非预期结果: {other}")),
+    }
+}
+
+/// Synchronize the Android microphone foreground service state.
+pub fn call_native_sync_microphone_service(
+    app: &tauri::AppHandle,
+    active: bool,
+) -> Result<(), String> {
+    let action = if active {
+        "SYNC_MICROPHONE"
+    } else {
+        "SYNC_MICROPHONE_STOP"
+    };
+    let result = call_native_string_method(
+        app,
+        "syncMicrophoneServiceState",
+        Some(action.to_string()),
+    )?;
+    if result == "OK" {
+        Ok(())
+    } else {
+        Err(format!("麦克风前台服务同步返回非预期结果: {result}"))
+    }
+}

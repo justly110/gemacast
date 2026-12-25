@@ -4,6 +4,7 @@ import type {
   BitratePreset,
   ConnectionMode,
   JitterConfig,
+  MicrophoneStatus,
   NetworkLinkPairInfo,
   ProcessInfo,
   StreamerCapabilities,
@@ -131,4 +132,18 @@ export const tauriBridge = {
   getNetworkLinkPair: () => invoke<NetworkLinkPairInfo | null>('get_network_link_pair'),
 
   checkExclusiveSupport: () => invoke<boolean>('check_exclusive_support'),
+
+  startMicrophoneToPc: (args: { ip: string; deviceId: string; deviceName: string; mode: ConnectionMode }) =>
+    invoke('start_microphone_to_pc', {
+      ip: args.ip,
+      deviceId: args.deviceId,
+      deviceName: args.deviceName,
+      mode: args.mode,
+    }),
+
+  stopMicrophoneToPc: () => invoke('stop_microphone_to_pc'),
+
+  setMicrophoneMuted: (args: { muted: boolean }) => invoke('set_microphone_muted', args),
+
+  getMicrophoneStatus: () => invoke<MicrophoneStatus>('get_microphone_status'),
 };
