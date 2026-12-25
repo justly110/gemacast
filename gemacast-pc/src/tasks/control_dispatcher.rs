@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use gemacast_core::control::SessionAuthorizer;
 use gemacast_core::control::http::ControlCommand;
 use gemacast_core::control::messages::ControlMessage;
-use gemacast_core::control::types::PresenceResponse;
+use gemacast_core::control::types::{PresenceResponse, StreamDirection};
 use gemacast_core::domain::types::{DeviceId, DiscoveredDevice};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
@@ -13,7 +13,7 @@ use tokio::task::JoinSet;
 use crate::device_auth::{DeviceAuthManager, VerifiedDeviceIdentity};
 use crate::traits::{
     AudioController, ConnectionApprovalRequest, DeviceNotifier, DeviceRegistry,
-    RegistrationOutcome, TrayNotifier,
+    MicrophoneController, MicrophoneSessionParams, RegistrationOutcome, TrayNotifier,
 };
 use crate::trusted_devices::TrustedDeviceStore;
 
@@ -21,6 +21,7 @@ pub struct ControlDispatcher {
     pub registry: Arc<dyn DeviceRegistry>,
     pub tray: Arc<dyn TrayNotifier>,
     pub audio: Arc<dyn AudioController>,
+    pub microphone: Arc<dyn MicrophoneController>,
     pub notifier: Arc<dyn DeviceNotifier>,
     pub streamer_id: DeviceId,
     pub streamer_name: String,
@@ -37,6 +38,8 @@ impl ControlDispatcher {
             ControlCommand::Connect {
                 device_id,
                 device_name,
+                direction,
+                mode,
                 source,
                 remote_addr,
                 bitrate,
@@ -252,6 +255,27 @@ impl ControlDispatcher {
                     }
                 };
 
+                if !self.is_broadcasting.load(Ordering::Relaxed) {
+                    let _ = response_tx.send(Err("streamer is offline".into()));
+                    return;
+                }
+
+                // A device owns at most one direction at a time. Tear down and revoke
+                // the old generation before allocating credentials for the new one.
+                if self.microphone.is_active(&device_id)
+                    && let Err(error) = self.microphone.stop(&device_id).await
+                {
+                    let _ = response_tx.send(Err(error));
+                    return;
+                }
+                if self.registry.get_addr(&device_id).is_some()
+                    && let Err(error) = self.audio.unsubscribe(&device_id).await
+                {
+                    let _ = response_tx.send(Err(error));
+                    return;
+                }
+                self.authorizer.revoke(&device_id, None);
+
                 let pending_session = match self.authorizer.prepare(device_id.clone()) {
                     Ok(session) => session,
                     Err(error) => {
@@ -260,20 +284,50 @@ impl ControlDispatcher {
                     }
                 };
                 let generation = pending_session.generation().0;
-                let result = register_device(
-                    self.registry.as_ref(),
-                    self.tray.as_ref(),
-                    self.audio.as_ref(),
-                    device_id.clone(),
-                    generation,
-                    device_name.clone(),
-                    audio_addr,
-                    remote_addr,
-                    None,
-                    source,
-                    bitrate,
-                )
-                .await;
+                let is_reverse = direction == StreamDirection::PhoneToPc;
+                let result = if is_reverse {
+                    let mic_params = MicrophoneSessionParams {
+                        device_id: device_id.clone(),
+                        mode,
+                        remote_addr,
+                        session_token: pending_session.token().to_string(),
+                        session_generation: pending_session.generation(),
+                    };
+                    match self.microphone.start(mic_params).await {
+                        Ok(()) => {
+                            register_device_presence(
+                                self.registry.as_ref(),
+                                self.tray.as_ref(),
+                                device_id.clone(),
+                                device_name.clone(),
+                                audio_addr,
+                                remote_addr,
+                                None,
+                            );
+                            Ok(())
+                        }
+                        Err(error) => {
+                            let _ = self.microphone.stop(&device_id).await;
+                            self.tray.notify_fatal_error(error.clone());
+                            Err(error)
+                        }
+                    }
+                } else {
+                    register_device(
+                        self.registry.as_ref(),
+                        self.tray.as_ref(),
+                        self.audio.as_ref(),
+                        device_id.clone(),
+                        generation,
+                        device_name.clone(),
+                        audio_addr,
+                        remote_addr,
+                        None,
+                        source,
+                        bitrate,
+                    )
+                    .await
+                };
 
                 let result = match result {
                     Err(error) => Err(error),
@@ -289,14 +343,16 @@ impl ControlDispatcher {
                                 self.registry.as_ref(),
                                 self.tray.as_ref(),
                                 self.audio.as_ref(),
+                                self.microphone.as_ref(),
                                 self.notifier.as_ref(),
                                 device_id.clone(),
                             )
                             .await;
+                            self.authorizer.revoke(&device_id, None);
                             Err(format!("failed to remember the approved device: {error}"))
                         } else {
-                            self.authorizer.commit(pending_session).map(
-                                |(session_token, session_generation)| PresenceResponse {
+                            match self.authorizer.commit(pending_session) {
+                                Ok((session_token, session_generation)) => Ok(PresenceResponse {
                                     device_id: self.streamer_id.clone(),
                                     streamer_name: self.streamer_name.clone(),
                                     is_offline: false,
@@ -309,9 +365,21 @@ impl ControlDispatcher {
                                     pc_certificate_fingerprint: Some(
                                         self.pc_certificate_fingerprint.clone(),
                                     ),
-                                    pc_output_volume: read_pc_output_volume(),
-                                },
-                            )
+                                    pc_output_volume: if is_reverse {
+                                        None
+                                    } else {
+                                        read_pc_output_volume()
+                                    },
+                                }),
+                                Err(error) => {
+                                    let _ = self.microphone.stop(&device_id).await;
+                                    if !is_reverse {
+                                        let _ = self.audio.unsubscribe(&device_id).await;
+                                    }
+                                    self.authorizer.revoke(&device_id, None);
+                                    Err(error)
+                                }
+                            }
                         }
                     }
                 };
@@ -338,6 +406,7 @@ impl ControlDispatcher {
                     self.registry.as_ref(),
                     self.tray.as_ref(),
                     self.audio.as_ref(),
+                    self.microphone.as_ref(),
                     self.notifier.as_ref(),
                     device_id.clone(),
                 )
@@ -469,6 +538,27 @@ pub async fn register_device(
         return Err(error);
     }
 
+    register_device_presence(
+        registry,
+        tray,
+        device_id,
+        device_name,
+        audio_addr,
+        remote_addr,
+        transport,
+    );
+    Ok(())
+}
+
+fn register_device_presence(
+    registry: &dyn DeviceRegistry,
+    tray: &dyn TrayNotifier,
+    device_id: DeviceId,
+    device_name: String,
+    audio_addr: SocketAddr,
+    remote_addr: SocketAddr,
+    transport: Option<gemacast_core::domain::types::TransportType>,
+) {
     let device = DiscoveredDevice::from_presence(
         device_id.clone(),
         device_name.clone(),
@@ -486,13 +576,13 @@ pub async fn register_device(
         }
         RegistrationOutcome::AlreadyRegistered => {}
     }
-    Ok(())
 }
 
 pub async fn unregister_device(
     registry: &dyn DeviceRegistry,
     tray: &dyn TrayNotifier,
     audio: &dyn AudioController,
+    microphone: &dyn MicrophoneController,
     notifier: &dyn DeviceNotifier,
     device_id: DeviceId,
 ) -> Result<(), String> {
@@ -504,7 +594,9 @@ pub async fn unregister_device(
             .notify_disconnect(&device_id, Some(removed.addr))
             .await;
     }
-    audio.unsubscribe(&device_id).await
+    let audio_result = audio.unsubscribe(&device_id).await;
+    let mic_result = microphone.stop(&device_id).await;
+    audio_result.and(mic_result)
 }
 
 fn read_pc_output_volume() -> Option<f32> {
@@ -712,6 +804,7 @@ mod tests {
             &registry,
             &tray,
             &audio,
+            &MockMicrophoneController::new(),
             &notifier,
             DeviceId("phone-1".into()),
         )
@@ -743,6 +836,7 @@ mod tests {
             &registry,
             &tray,
             &audio,
+            &MockMicrophoneController::new(),
             &notifier,
             DeviceId("ghost".into()),
         )
@@ -764,6 +858,7 @@ mod tests {
             registry: registry.clone(),
             tray,
             audio: audio.clone(),
+            microphone: Arc::new(MockMicrophoneController::new()),
             notifier: Arc::new(MockDeviceNotifier::new()),
             streamer_id: DeviceId("pc-1".into()),
             streamer_name: "Test PC".into(),
@@ -796,6 +891,8 @@ mod tests {
                 device_id: device_id.clone(),
                 device_name: "My Phone".into(),
                 source: None,
+                direction: StreamDirection::PcToPhone,
+                mode: gemacast_core::domain::types::ConnectionMode::Wifi,
                 remote_addr,
                 bitrate: Some(128_000),
                 response_tx: approved_tx,
@@ -846,6 +943,7 @@ mod tests {
             registry: registry.clone(),
             tray: tray.clone(),
             audio: audio.clone(),
+            microphone: Arc::new(MockMicrophoneController::new()),
             notifier: Arc::new(MockDeviceNotifier::new()),
             streamer_id: DeviceId("pc-1".into()),
             streamer_name: "Test PC".into(),
@@ -878,6 +976,8 @@ mod tests {
                 device_id: device_id.clone(),
                 device_name: "My Phone".into(),
                 source: None,
+                direction: StreamDirection::PcToPhone,
+                mode: gemacast_core::domain::types::ConnectionMode::Wifi,
                 remote_addr: make_addr("192.168.1.5:23559"),
                 bitrate: Some(128_000),
                 response_tx: challenge_tx,
@@ -916,6 +1016,8 @@ mod tests {
                 device_id: device_id.clone(),
                 device_name: "My Phone".into(),
                 source: None,
+                direction: StreamDirection::PcToPhone,
+                mode: gemacast_core::domain::types::ConnectionMode::Wifi,
                 remote_addr: make_addr("192.168.1.5:23559"),
                 bitrate: Some(128_000),
                 response_tx: connect_tx,
@@ -957,6 +1059,7 @@ mod tests {
             registry: repair_registry,
             tray: repair_tray.clone(),
             audio: repair_audio.clone(),
+            microphone: Arc::new(MockMicrophoneController::new()),
             notifier: Arc::new(MockDeviceNotifier::new()),
             streamer_id: DeviceId("pc-1".into()),
             streamer_name: "Test PC".into(),
@@ -973,6 +1076,8 @@ mod tests {
                 device_id: device_id.clone(),
                 device_name: "My Phone".into(),
                 source: None,
+                direction: StreamDirection::PcToPhone,
+                mode: gemacast_core::domain::types::ConnectionMode::Wifi,
                 remote_addr: make_addr("192.168.1.5:23559"),
                 bitrate: Some(128_000),
                 response_tx: repair_challenge_tx,
@@ -1010,6 +1115,8 @@ mod tests {
                 device_id: device_id.clone(),
                 device_name: "My Phone".into(),
                 source: None,
+                direction: StreamDirection::PcToPhone,
+                mode: gemacast_core::domain::types::ConnectionMode::Wifi,
                 remote_addr: make_addr("192.168.1.5:23559"),
                 bitrate: Some(128_000),
                 response_tx: repair_tx,
@@ -1070,6 +1177,7 @@ mod tests {
             registry: registry.clone(),
             tray: tray.clone(),
             audio: audio.clone(),
+            microphone: Arc::new(MockMicrophoneController::new()),
             notifier: Arc::new(MockDeviceNotifier::new()),
             streamer_id: DeviceId("pc-1".into()),
             streamer_name: "Test PC".into(),
@@ -1106,6 +1214,8 @@ mod tests {
                 device_id: device_id.clone(),
                 device_name: "My Phone".into(),
                 source: None,
+                direction: StreamDirection::PcToPhone,
+                mode: gemacast_core::domain::types::ConnectionMode::Wifi,
                 remote_addr,
                 bitrate: Some(128_000),
                 response_tx: challenge_tx,
@@ -1152,6 +1262,8 @@ mod tests {
                 device_id: device_id.clone(),
                 device_name: "My Phone".into(),
                 source: None,
+                direction: StreamDirection::PcToPhone,
+                mode: gemacast_core::domain::types::ConnectionMode::Wifi,
                 remote_addr,
                 bitrate: Some(128_000),
                 response_tx: pair_tx,
@@ -1186,6 +1298,8 @@ mod tests {
                 device_id: device_id.clone(),
                 device_name: "My Phone".into(),
                 source: None,
+                direction: StreamDirection::PcToPhone,
+                mode: gemacast_core::domain::types::ConnectionMode::Wifi,
                 remote_addr,
                 bitrate: Some(128_000),
                 response_tx: approved_tx,
@@ -1221,6 +1335,7 @@ mod tests {
             registry: Arc::new(MockDeviceRegistry::new()),
             tray: Arc::new(MockTrayNotifier::new()),
             audio: Arc::new(MockAudioController::new()),
+            microphone: Arc::new(MockMicrophoneController::new()),
             notifier: Arc::new(MockDeviceNotifier::new()),
             streamer_id: DeviceId("pc-1".into()),
             streamer_name: "Test PC".into(),
@@ -1253,6 +1368,8 @@ mod tests {
                 device_id,
                 device_name: "My Phone".into(),
                 source: None,
+                direction: StreamDirection::PcToPhone,
+                mode: gemacast_core::domain::types::ConnectionMode::Wifi,
                 remote_addr: make_addr("192.168.1.5:23559"),
                 bitrate: Some(128_000),
                 response_tx,
@@ -1286,6 +1403,7 @@ mod tests {
             registry: registry.clone(),
             tray: tray.clone(),
             audio: Arc::new(MockAudioController::new()),
+            microphone: Arc::new(MockMicrophoneController::new()),
             notifier: Arc::new(MockDeviceNotifier::new()),
             streamer_id: DeviceId("pc-1".into()),
             streamer_name: "Test PC".into(),
@@ -1303,6 +1421,8 @@ mod tests {
                 device_id: device_id.clone(),
                 device_name: "ADB Phone".into(),
                 source: None,
+                direction: StreamDirection::PcToPhone,
+                mode: gemacast_core::domain::types::ConnectionMode::Wifi,
                 remote_addr: make_addr("127.0.0.1:23559"),
                 bitrate: Some(128_000),
                 response_tx,
@@ -1341,6 +1461,7 @@ mod tests {
             registry,
             tray: Arc::new(MockTrayNotifier::new()),
             audio: Arc::new(MockAudioController::new()),
+            microphone: Arc::new(MockMicrophoneController::new()),
             notifier: Arc::new(MockDeviceNotifier::new()),
             streamer_id: DeviceId("pc-1".into()),
             streamer_name: "Test PC".into(),
@@ -1365,6 +1486,266 @@ mod tests {
         assert!(trusted_devices.is_trusted(&device_id, "public-key"));
     }
 
+    fn direction_test_dispatcher(
+        registry: Arc<MockDeviceRegistry>,
+        tray: Arc<MockTrayNotifier>,
+        audio: Arc<MockAudioController>,
+        microphone: Arc<MockMicrophoneController>,
+        authorizer: SessionAuthorizer,
+    ) -> ControlDispatcher {
+        ControlDispatcher {
+            registry,
+            tray,
+            audio,
+            microphone,
+            notifier: Arc::new(MockDeviceNotifier::new()),
+            streamer_id: DeviceId("pc-mic".into()),
+            streamer_name: "Mic PC".into(),
+            pc_certificate_fingerprint: "pc-cert".into(),
+            is_broadcasting: Arc::new(AtomicBool::new(true)),
+            authorizer,
+            device_auth: DeviceAuthManager::default(),
+            trusted_devices: TrustedDeviceStore::in_memory(),
+        }
+    }
+
+    fn direction_connect(
+        device_id: &DeviceId,
+        direction: StreamDirection,
+        mode: gemacast_core::domain::types::ConnectionMode,
+        authorized: bool,
+        device_auth: Option<DeviceAuthRequest>,
+        response_tx: tokio::sync::oneshot::Sender<Result<PresenceResponse, String>>,
+    ) -> ControlCommand {
+        ControlCommand::Connect {
+            device_id: device_id.clone(),
+            device_name: "Phone".into(),
+            direction,
+            mode,
+            source: None,
+            remote_addr: make_addr("192.168.1.50:23559"),
+            bitrate: Some(128_000),
+            response_tx,
+            authorized,
+            pending_request_id: None,
+            device_auth,
+        }
+    }
+
+    #[tokio::test]
+    async fn unpaired_reverse_requests_never_start_microphone() {
+        let mic = Arc::new(MockMicrophoneController::new());
+        let audio = Arc::new(MockAudioController::new());
+        let authorizer = SessionAuthorizer::default();
+        let dispatcher = direction_test_dispatcher(
+            Arc::new(MockDeviceRegistry::new()),
+            Arc::new(MockTrayNotifier::new()),
+            audio.clone(),
+            mic.clone(),
+            authorizer.clone(),
+        );
+        let device_id = DeviceId("phone-unpaired".into());
+
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        dispatcher
+            .handle_http_command(direction_connect(
+                &device_id,
+                StreamDirection::PhoneToPc,
+                gemacast_core::domain::types::ConnectionMode::Wifi,
+                false,
+                None,
+                tx,
+            ))
+            .await;
+        assert!(rx.await.unwrap().is_err());
+
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        dispatcher
+            .handle_http_command(direction_connect(
+                &device_id,
+                StreamDirection::PhoneToPc,
+                gemacast_core::domain::types::ConnectionMode::Wifi,
+                false,
+                Some(DeviceAuthRequest {
+                    public_key: "untrusted-public-key".into(),
+                    phone_nonce: "nonce".into(),
+                    challenge_id: None,
+                    signature: None,
+                    phone_confirmation: None,
+                }),
+                tx,
+            ))
+            .await;
+        let challenge_response = rx.await.unwrap().unwrap();
+        assert!(challenge_response.session_token.is_none());
+        assert!(!mic.is_active(&device_id));
+        assert!(mic.take_calls().is_empty());
+        assert!(audio.take_calls().is_empty());
+        assert!(!authorizer.has_session(&device_id));
+    }
+
+    #[tokio::test]
+    async fn direction_switch_revokes_old_session_and_keeps_one_direction() {
+        use gemacast_core::domain::types::ConnectionMode;
+
+        let registry = Arc::new(MockDeviceRegistry::new());
+        let mic = Arc::new(MockMicrophoneController::new());
+        let audio = Arc::new(MockAudioController::new());
+        let authorizer = SessionAuthorizer::default();
+        let dispatcher = direction_test_dispatcher(
+            registry,
+            Arc::new(MockTrayNotifier::new()),
+            audio.clone(),
+            mic.clone(),
+            authorizer.clone(),
+        );
+        let device_id = DeviceId("phone-switch".into());
+
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        dispatcher
+            .handle_http_command(direction_connect(
+                &device_id,
+                StreamDirection::PcToPhone,
+                ConnectionMode::Wifi,
+                true,
+                None,
+                tx,
+            ))
+            .await;
+        let speaker = rx.await.unwrap().unwrap();
+        let speaker_token = speaker.session_token.clone().unwrap();
+        assert!(!mic.is_active(&device_id));
+        assert!(matches!(
+            audio.take_calls().as_slice(),
+            [AudioCall::Subscribe { .. }]
+        ));
+        mic.take_calls();
+
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        dispatcher
+            .handle_http_command(direction_connect(
+                &device_id,
+                StreamDirection::PhoneToPc,
+                ConnectionMode::Adb,
+                true,
+                None,
+                tx,
+            ))
+            .await;
+        let mic_presence = rx.await.unwrap().unwrap();
+        let mic_token = mic_presence.session_token.clone().unwrap();
+        assert_ne!(mic_token, speaker_token);
+        assert!(authorizer.authenticate(&device_id, &speaker_token).is_none());
+        assert!(authorizer.authenticate(&device_id, &mic_token).is_some());
+        assert!(mic.is_active(&device_id));
+        assert!(matches!(
+            mic.take_calls().as_slice(),
+            [MicrophoneCall::Start { device_id: started, mode: ConnectionMode::Adb, .. }] if started == &device_id
+        ));
+        assert!(matches!(
+            audio.take_calls().as_slice(),
+            [AudioCall::Unsubscribe { .. }]
+        ));
+
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        dispatcher
+            .handle_http_command(direction_connect(
+                &device_id,
+                StreamDirection::PcToPhone,
+                ConnectionMode::Wifi,
+                true,
+                None,
+                tx,
+            ))
+            .await;
+        let back_to_speaker = rx.await.unwrap().unwrap();
+        assert!(authorizer.authenticate(&device_id, &mic_token).is_none());
+        assert!(!mic.is_active(&device_id));
+        assert!(matches!(
+            mic.take_calls().as_slice(),
+            [MicrophoneCall::Stop { device_id: stopped }] if stopped == &device_id
+        ));
+        assert!(audio
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, AudioCall::Subscribe { .. })));
+        assert_ne!(back_to_speaker.session_token.as_deref(), Some(mic_token.as_str()));
+    }
+
+    #[tokio::test]
+    async fn disconnect_and_mic_start_failure_clean_reverse_session() {
+        use gemacast_core::domain::types::ConnectionMode;
+
+        let mic = Arc::new(MockMicrophoneController::new());
+        let authorizer = SessionAuthorizer::default();
+        let device_id = DeviceId("phone-mic-disconnect".into());
+        let dispatcher = direction_test_dispatcher(
+            Arc::new(MockDeviceRegistry::new()),
+            Arc::new(MockTrayNotifier::new()),
+            Arc::new(MockAudioController::new()),
+            mic.clone(),
+            authorizer.clone(),
+        );
+
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        dispatcher
+            .handle_http_command(direction_connect(
+                &device_id,
+                StreamDirection::PhoneToPc,
+                ConnectionMode::Wifi,
+                true,
+                None,
+                tx,
+            ))
+            .await;
+        let connected = rx.await.unwrap().unwrap();
+        let token = connected.session_token.unwrap();
+        let generation = connected.session_generation.unwrap();
+
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        dispatcher
+            .handle_http_command(ControlCommand::Disconnect {
+                device_id: device_id.clone(),
+                remote_addr: make_addr("192.168.1.50:23559"),
+                generation: Some(generation),
+                response_tx: tx,
+            })
+            .await;
+        rx.await.unwrap().unwrap();
+        assert!(!mic.is_active(&device_id));
+        assert!(authorizer.authenticate(&device_id, &token).is_none());
+
+        let failing_mic = Arc::new(MockMicrophoneController::new().with_start_error(
+            "VB-CABLE endpoint 'CABLE Input' not found. Install https://vb-audio.com/Cable/",
+        ));
+        let tray = Arc::new(MockTrayNotifier::new());
+        let failing_dispatcher = direction_test_dispatcher(
+            Arc::new(MockDeviceRegistry::new()),
+            tray.clone(),
+            Arc::new(MockAudioController::new()),
+            failing_mic.clone(),
+            SessionAuthorizer::default(),
+        );
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        failing_dispatcher
+            .handle_http_command(direction_connect(
+                &device_id,
+                StreamDirection::PhoneToPc,
+                ConnectionMode::Wifi,
+                true,
+                None,
+                tx,
+            ))
+            .await;
+        let error = rx.await.unwrap().unwrap_err();
+        assert!(error.contains("VB-CABLE"));
+        assert!(!failing_mic.is_active(&device_id));
+        assert!(tray.take_calls().iter().any(|call| matches!(
+            call,
+            TrayCall::FatalError(message) if message.contains("vb-audio.com")
+        )));
+    }
+
     mod probe_registration_status {
         use super::*;
         use tokio::sync::oneshot;
@@ -1374,6 +1755,7 @@ mod tests {
                 registry,
                 tray: Arc::new(MockTrayNotifier::new()),
                 audio: Arc::new(MockAudioController::new()),
+                microphone: Arc::new(MockMicrophoneController::new()),
                 notifier: Arc::new(MockDeviceNotifier::new()),
                 streamer_id: DeviceId("test-streamer".into()),
                 streamer_name: "Test Streamer".into(),

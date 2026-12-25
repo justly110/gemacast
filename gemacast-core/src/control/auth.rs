@@ -24,6 +24,11 @@ impl PendingSession {
     pub fn generation(&self) -> SessionGeneration {
         self.generation
     }
+
+    /// Token allocated by `prepare`, for starting a session before committing it.
+    pub fn token(&self) -> &str {
+        &self.token
+    }
 }
 
 #[derive(Debug, Clone)]

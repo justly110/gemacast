@@ -20,4 +20,10 @@ impl Ports {
 
     /// TCP discovery over `adb reverse`. Newline-delimited `ControlMessage` JSON.
     pub const ADB_DISCOVERY_TCP: u16 = 23558;
+
+    /// UDP microphone audio, phone -> PC (authenticated per datagram).
+    pub const MIC_AUDIO_UDP: u16 = 23560;
+
+    /// TCP microphone audio over `adb reverse`, phone -> PC.
+    pub const ADB_MIC_AUDIO_TCP: u16 = 23561;
 }

@@ -120,6 +120,7 @@ impl AudioService {
                 device_name: params.device_name.clone(),
                 source: None,
                 mode: params.mode,
+                direction: gemacast_core::control::types::StreamDirection::PcToPhone,
                 jitter_config: params.jitter_config.clone(),
                 bitrate: params.bitrate,
                 network_link: params.phone_network_link,

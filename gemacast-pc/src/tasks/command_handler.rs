@@ -17,7 +17,9 @@ use tokio::task::JoinSet;
 
 use crate::device_auth::DeviceAuthManager;
 use crate::events::AppCommand;
-use crate::traits::{AudioController, DeviceNotifier, DeviceRegistry, TrayNotifier};
+use crate::traits::{
+    AudioController, DeviceNotifier, DeviceRegistry, MicrophoneController, TrayNotifier,
+};
 use crate::trusted_devices::TrustedDeviceStore;
 
 /// Holds the shutdown handle for an active presence broadcaster.
@@ -46,6 +48,7 @@ pub struct CommandHandler {
     pub registry: Arc<dyn DeviceRegistry>,
     pub tray: Arc<dyn TrayNotifier>,
     pub audio: Arc<dyn AudioController>,
+    pub microphone: Arc<dyn MicrophoneController>,
     pub notifier: Arc<dyn DeviceNotifier>,
     pub authorizer: SessionAuthorizer,
     pub trusted_devices: TrustedDeviceStore,
@@ -144,6 +147,9 @@ impl CommandHandler {
             let _ = self.audio.unsubscribe(&device_id).await;
             self.tray.notify_device_lost(device_id, device.addr);
         }
+        if let Err(error) = self.microphone.stop_all().await {
+            tracing::warn!("Failed to stop all microphone sessions: {error}");
+        }
     }
 
     async fn handle_kick_device(&self, device_id: DeviceId) {
@@ -161,6 +167,9 @@ impl CommandHandler {
             ));
         }
         let _ = self.audio.unsubscribe(&device_id).await;
+        if let Err(error) = self.microphone.stop(&device_id).await {
+            tracing::warn!("Failed to stop microphone session on kick: {error}");
+        }
         self.notifier.notify_disconnect(&device_id, addr).await;
     }
 
@@ -180,6 +189,9 @@ impl CommandHandler {
             self.notifier
                 .notify_disconnect(&device_id, Some(device.addr))
                 .await;
+        }
+        if let Err(error) = self.microphone.stop_all().await {
+            tracing::warn!("Failed to stop microphone sessions before shutdown: {error}");
         }
         let _ = self.audio.shutdown().await;
     }
@@ -311,6 +323,7 @@ mod tests {
             registry,
             tray,
             audio,
+            microphone: Arc::new(MockMicrophoneController::new()),
             notifier,
             authorizer: SessionAuthorizer::default(),
             trusted_devices: TrustedDeviceStore::in_memory(),
@@ -510,5 +523,60 @@ mod tests {
 
         let calls = notifier.take_calls();
         assert!(calls.iter().any(|c| matches!(c, NotifierCall::AdbShutdown)));
+    }
+
+    #[tokio::test]
+    async fn kick_broadcast_stop_and_stop_all_terminate_reverse_sessions() {
+        use gemacast_core::domain::types::ConnectionMode;
+        use crate::traits::MicrophoneSessionParams;
+
+        let registry = Arc::new(MockDeviceRegistry::with_device(
+            "phone-mic",
+            "192.168.1.5:9000",
+        ));
+        let audio = Arc::new(MockAudioController::new());
+        let notifier = Arc::new(MockDeviceNotifier::new());
+        let mic = Arc::new(MockMicrophoneController::new());
+        let mut handler = make_handler(
+            registry,
+            Arc::new(MockTrayNotifier::new()),
+            audio,
+            notifier,
+        );
+        handler.microphone = mic.clone();
+
+        let device_id = DeviceId("phone-mic".into());
+        let start_mic = || MicrophoneSessionParams {
+            device_id: device_id.clone(),
+            mode: ConnectionMode::Wifi,
+            remote_addr: "192.168.1.5:40000".parse().unwrap(),
+            session_token: "token".into(),
+            session_generation: gemacast_core::control::SessionGeneration(1),
+        };
+
+        mic.start(start_mic()).await.unwrap();
+        assert!(mic.is_active(&device_id));
+        handler
+            .handle(AppCommand::KickDevice(device_id.clone()), &mut BroadcasterState::default())
+            .await;
+        assert!(!mic.is_active(&device_id));
+
+        mic.start(start_mic()).await.unwrap();
+        handler
+            .handle(AppCommand::StopBroadcasting, &mut BroadcasterState::default())
+            .await;
+        assert!(!mic.is_active(&device_id));
+
+        mic.start(start_mic()).await.unwrap();
+        handler
+            .handle(AppCommand::StopAllStreams, &mut BroadcasterState::default())
+            .await;
+        assert!(!mic.is_active(&device_id));
+        let calls = mic.take_calls();
+        assert!(calls.iter().any(|call| matches!(call, MicrophoneCall::Stop { .. })));
+        assert_eq!(
+            calls.iter().filter(|call| matches!(call, MicrophoneCall::StopAll)).count(),
+            2
+        );
     }
 }
