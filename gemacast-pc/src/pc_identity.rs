@@ -135,6 +135,14 @@ impl PcIdentity {
     }
 }
 
+/// Short, human-readable fingerprint of a persisted device public key.
+pub fn short_fingerprint(public_key: &str) -> String {
+    sha256_fingerprint(public_key.as_bytes())
+        .chars()
+        .take(16)
+        .collect()
+}
+
 fn save_file(path: &Path, contents: &[u8]) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;

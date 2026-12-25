@@ -34,19 +34,34 @@ impl WsErrorNotifier {
     pub fn new(ws_connections: WsConnectionMap) -> Self {
         Self { ws_connections }
     }
+
+    /// Send an error to the active WebSocket connection for either direction,
+    /// preferring the playback direction when both are present.
+    pub fn notify_error_for_any_direction(&self, device_id: &DeviceId, message: String) {
+        let ws_txs = {
+            let connections = self.ws_connections.lock().unwrap();
+            [
+                connections
+                    .get(&(device_id.clone(), StreamDirection::PcToPhone))
+                    .cloned(),
+                connections
+                    .get(&(device_id.clone(), StreamDirection::PhoneToPc))
+                    .cloned(),
+            ]
+        };
+
+        let sent = ws_txs
+            .iter()
+            .flatten()
+            .any(|tx| tx.try_send(WsEvent::Error { message: message.clone() }).is_ok());
+        if !sent {
+            tracing::debug!("[WsErrorNotifier] No active WebSocket for {device_id:?}");
+        }
+    }
 }
 
 impl ErrorNotifier for WsErrorNotifier {
     fn notify_error(&self, device_id: &DeviceId, message: String) {
-        let ws_tx = {
-            let connections = self.ws_connections.lock().unwrap();
-            connections
-                .get(&(device_id.clone(), StreamDirection::PcToPhone))
-                .cloned()
-        };
-
-        if let Some(tx) = ws_tx {
-            let _ = tx.try_send(WsEvent::Error { message });
-        }
+        self.notify_error_for_any_direction(device_id, message);
     }
 }

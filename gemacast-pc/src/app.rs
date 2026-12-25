@@ -130,8 +130,6 @@ pub fn run() {
     // Path to a downloaded update installer (set by UpdateReady event).
     let mut pending_installer: Option<PathBuf> = None;
 
-    let proxy_for_events = event_loop.create_proxy();
-
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
 
@@ -313,7 +311,22 @@ fn handle_tray_event(
         }
         TrayEvent::ShutdownComplete => {
             tracing::info!("Shutdown complete. Exiting.");
+            #[cfg(target_os = "windows")]
+            crate::ui::shutdown();
             *control_flow = ControlFlow::Exit;
+        }
+        TrayEvent::StateSnapshot(state) => {
+            #[cfg(target_os = "windows")]
+            crate::ui::apply_state(&state);
+        }
+        TrayEvent::VirtualOutputWarning(message) => {
+            std::thread::spawn(move || {
+                crate::dialog::MessageDialog::new()
+                    .set_title("Gemacast 音频路由提示")
+                    .set_description(message)
+                    .set_level(crate::dialog::MessageLevel::Warning)
+                    .show();
+            });
         }
     }
 }
@@ -379,6 +392,13 @@ fn handle_menu_event(
     {
         tray.remove_update_failed_item();
         let _ = command_tx.try_send(AppCommand::CheckForUpdates);
+        return;
+    }
+
+    // --- "Status & Settings" click ---
+    if *menu_event == tray.settings_menu_item.id() {
+        #[cfg(target_os = "windows")]
+        crate::ui::show(command_tx.clone());
         return;
     }
 

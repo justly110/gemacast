@@ -77,6 +77,8 @@ pub struct TrayManager {
     pub proxy_custom_item: MenuItem,
     /// Manual "Check for Updates" menu item (always visible).
     pub check_update_menu_item: MenuItem,
+    /// Open the native status/settings window.
+    pub settings_menu_item: MenuItem,
     /// Toggle for launching the app automatically on system startup.
     pub launch_on_startup_item: CheckMenuItem,
     /// The "Install Update" menu item, shown only when a download is ready.
@@ -129,6 +131,7 @@ impl TrayManager {
         let _ = update_proxy_submenu.append(&proxy_custom_item);
 
         let check_update_menu_item = MenuItem::new("检查更新", true, None);
+        let settings_menu_item = MenuItem::new("状态与设置", true, None);
         let launch_on_startup_item = CheckMenuItem::new(
             "开机自启动",
             true,
@@ -145,6 +148,7 @@ impl TrayManager {
         let _ = tray_menu.append(&PredefinedMenuItem::separator());
         let _ = tray_menu.append(&connected_devices_submenu);
         let _ = tray_menu.append(&PredefinedMenuItem::separator());
+        let _ = tray_menu.append(&settings_menu_item);
         let _ = tray_menu.append(&check_update_menu_item);
         let _ = tray_menu.append(&update_proxy_submenu);
         let _ = tray_menu.append(&launch_on_startup_item);

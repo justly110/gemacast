@@ -276,7 +276,7 @@ class GemaCastService : Service() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
         )
 
-        val stopIntent = Intent(this, GemaCastService::class.java).apply { action = "USER_DISCONNECT" }
+        val stopIntent = Intent(this, GemaCastService::class.java).apply { action = "USER_STOP_MICROPHONE" }
         val pendingStopIntent = PendingIntent.getService(
             this, 1, stopIntent,
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
@@ -447,6 +447,10 @@ class GemaCastService : Service() {
             }
             "SYNC_MICROPHONE_STOP" -> {
                 stopMicrophoneOnly()
+                return START_NOT_STICKY
+            }
+            "USER_STOP_MICROPHONE" -> {
+                sendUdpCommand("STOP_MICROPHONE")
                 return START_NOT_STICKY
             }
         }

@@ -79,11 +79,19 @@ xattr -d com.apple.quarantine /Applications/Gemacast.app
 | 功能 | 说明 |
 |---|---|
 | 音频捕获 | 捕获整个桌面音频，或仅捕获单个应用的音频 |
-| 手机作为麦克风 | 安卓手机采集麦克风并向电脑传输（与同一手机的电脑音箱下行流互斥；Windows 需自行安装 [VB-CABLE](https://vb-audio.com/Cable/) `CABLE Input`，macOS 需自行安装 [BlackHole 2ch](https://existential.audio/blackhole/)，Linux 需 PipeWire + pipewire-pulse 并自动创建 `Gemacast Mic` 虚拟 source） |
+| 手机作为麦克风 | 安卓手机采集麦克风并向电脑传输（开启时自动暂停该手机的电脑声音下行流；Windows 需自行安装 [VB-CABLE](https://vb-audio.com/Cable/) `CABLE Input`，macOS 需自行安装 [BlackHole 2ch](https://existential.audio/blackhole/)，Linux 需 PipeWire + pipewire-pulse 并自动创建 `Gemacast Mic` 虚拟 source） |
 | 编码格式 | Opus LowDelay/CELT，10-512 kbps；或 48 kHz 立体声未压缩 PCM |
 | 多设备 | 同时推流到多台安卓设备，各自独立设置 |
 | 安全配对 | TLS 控制通道，配合 ECDSA P-256 设备认证与 6 位配对码 |
 | 自适应抖动缓冲 | 在音频线程上按链路质量逐客户端调整缓冲深度 |
+
+### 手机作为麦克风的正确音频路由
+
+Windows 上 Gemacast 会把手机麦克风的声音写入 `CABLE Input`，会议/录音软件应从虚拟线缆的另一侧 `CABLE Output` 选择麦克风输入。**不要**把 Windows 系统默认输出设为 `CABLE Input`：否则电脑正在播放的音乐也会进入 `CABLE Output`，被会议/录音软件一起录进去。
+
+- 系统「声音 → 输出设备」保持为扬声器/耳机；Gemacast 在 Windows 上检测到默认输出指向虚拟线缆时，会在麦克风会话期间临时切换到物理输出设备，停止麦克风后自动恢复。
+- 会议/录音软件（Zoom、腾讯会议、OBS 等）的「麦克风」输入选择 `CABLE Output (VB-Audio Virtual Cable)`。
+- 如果只是想让电脑播放的音乐也被对方听到，请不要使用「手机作为麦克风」，而应让会议软件直接选择系统扬声器的立体声混音/环回输入。
 
 ## 防火墙
 

@@ -30,6 +30,7 @@ pub async fn evict_stale_devices(
     tray: &dyn TrayNotifier,
     audio: &dyn AudioController,
     microphone: &dyn MicrophoneController,
+    notifier: &dyn crate::traits::DeviceNotifier,
     authorizer: &SessionAuthorizer,
     timeout: Duration,
 ) {
@@ -41,6 +42,7 @@ pub async fn evict_stale_devices(
         if let Err(error) = microphone.stop(&device_id).await {
             tracing::warn!("Failed to stop evicted microphone session: {error}");
         }
+        notifier.notify_disconnect(&device_id, Some(addr)).await;
         authorizer.revoke(&device_id, gemacast_core::control::types::StreamDirection::PcToPhone, None);
         authorizer.revoke(&device_id, gemacast_core::control::types::StreamDirection::PhoneToPc, None);
     }
@@ -53,6 +55,7 @@ pub fn spawn_device_watchdog(
     tray: Arc<dyn TrayNotifier>,
     audio: Arc<dyn AudioController>,
     microphone: Arc<dyn MicrophoneController>,
+    notifier: Arc<dyn crate::traits::DeviceNotifier>,
     authorizer: SessionAuthorizer,
 ) {
     set.spawn(async move {
@@ -64,6 +67,7 @@ pub fn spawn_device_watchdog(
                 tray.as_ref(),
                 audio.as_ref(),
                 microphone.as_ref(),
+                notifier.as_ref(),
                 &authorizer,
                 STALE_TIMEOUT,
             )
@@ -78,7 +82,7 @@ mod tests {
     use gemacast_core::domain::types::DeviceId;
     use crate::testing::mocks::{
         AudioCall, MicrophoneCall, MockAudioController, MockDeviceRegistry,
-        MockMicrophoneController, MockTrayNotifier, TrayCall,
+        MockDeviceNotifier, MockMicrophoneController, MockTrayNotifier, TrayCall,
     };
     use std::time::Instant;
 
@@ -94,17 +98,20 @@ mod tests {
 
         let tray = MockTrayNotifier::new();
         let audio = MockAudioController::new();
+        let notifier = MockDeviceNotifier::new();
 
         evict_stale_devices(
             &registry,
             &tray,
             &audio,
             &MockMicrophoneController::new(),
+            &notifier,
             &SessionAuthorizer::default(),
             Duration::from_secs(10),
         )
         .await;
 
+        assert_eq!(notifier.take_calls().len(), 1);
         let tray_calls = tray.take_calls();
         assert_eq!(tray_calls.len(), 1);
         assert!(
@@ -134,6 +141,7 @@ mod tests {
             &tray,
             &audio,
             &MockMicrophoneController::new(),
+            &MockDeviceNotifier::new(),
             &SessionAuthorizer::default(),
             Duration::from_secs(10),
         )
@@ -161,6 +169,7 @@ mod tests {
             &tray,
             &audio,
             &MockMicrophoneController::new(),
+            &MockDeviceNotifier::new(),
             &SessionAuthorizer::default(),
             Duration::from_secs(10),
         )
@@ -198,6 +207,7 @@ mod tests {
             &MockTrayNotifier::new(),
             &MockAudioController::new(),
             &mic,
+            &MockDeviceNotifier::new(),
             &SessionAuthorizer::default(),
             Duration::from_secs(10),
         )

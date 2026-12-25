@@ -94,7 +94,7 @@ export function StreamerCard({
               {streamer.deviceName}
             </p>
             {isConnected && (
-              <span className="relative flex h-2 w-2 shrink-0" title="已连接此电脑">
+              <span className="relative flex h-2 w-2 shrink-0" title="已连接此电脑（正在播放电脑声音）">
                 <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-status-ok opacity-75" />
                 <span className="relative inline-flex rounded-full h-2 w-2 bg-status-ok" />
               </span>
@@ -133,7 +133,7 @@ export function StreamerCard({
             triggerHaptic('medium');
             onToggle();
           }}
-          aria-label={`${isConnected ? '断开与' : '连接至'} ${streamer.deviceName}`}
+          aria-label={`${isConnected ? '断开与' : '连接至'} ${streamer.deviceName}的电脑声音播放`}
         >
           <span
             className={`transition-opacity duration-150 ${showLoading ? 'opacity-0' : 'opacity-100'}`}
@@ -164,29 +164,32 @@ export function StreamerCard({
       </div>
 
       {showDirections && (
-        <div className="flex w-full basis-full items-center gap-2 border-t border-white/35 pt-3 dark:border-white/10">
-          <button
-            type="button"
-            disabled={isDisabled || microphoneBusy}
-            onClick={() => {
-              triggerHaptic('light');
-              onPlayPcSound?.();
-            }}
-            className="inline-flex flex-1 items-center justify-center rounded-full border border-white/60 bg-white/45 px-3 py-2 text-xs font-semibold text-foreground backdrop-blur-md transition-all duration-200 hover:bg-primary/15 active:scale-[0.97] disabled:opacity-40 dark:border-white/15 dark:bg-white/[0.06]"
-          >
-            播放电脑声音
-          </button>
-          <button
-            type="button"
-            disabled={isDisabled || microphoneBusy}
-            onClick={() => {
-              triggerHaptic('light');
-              onStartMicrophone?.();
-            }}
-            className="inline-flex flex-1 items-center justify-center rounded-full border border-primary/35 bg-primary/15 px-3 py-2 text-xs font-semibold text-primary backdrop-blur-md transition-all duration-200 hover:bg-primary/25 active:scale-[0.97] disabled:opacity-40"
-          >
-            手机作为麦克风
-          </button>
+        <div className="flex w-full basis-full flex-col gap-1.5 border-t border-white/35 pt-3 dark:border-white/10">
+          <p className="text-[11px] font-medium text-muted-foreground">独立音频方向（与上方播放连接互不干扰）</p>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={isDisabled || microphoneBusy}
+              onClick={() => {
+                triggerHaptic('light');
+                onPlayPcSound?.();
+              }}
+              className="inline-flex flex-1 items-center justify-center rounded-full border border-white/60 bg-white/45 px-3 py-2 text-xs font-semibold text-foreground backdrop-blur-md transition-all duration-200 hover:bg-primary/15 active:scale-[0.97] disabled:opacity-40 dark:border-white/15 dark:bg-white/[0.06]"
+            >
+              播放电脑声音
+            </button>
+            <button
+              type="button"
+              disabled={isDisabled || microphoneBusy}
+              onClick={() => {
+                triggerHaptic('light');
+                onStartMicrophone?.();
+              }}
+              className="inline-flex flex-1 items-center justify-center rounded-full border border-primary/35 bg-primary/15 px-3 py-2 text-xs font-semibold text-primary backdrop-blur-md transition-all duration-200 hover:bg-primary/25 active:scale-[0.97] disabled:opacity-40"
+            >
+              手机作为麦克风
+            </button>
+          </div>
         </div>
       )}
 

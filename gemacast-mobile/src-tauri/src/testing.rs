@@ -477,6 +477,11 @@ pub mod mocks {
                 err.map(str::to_string).map_or(Ok(()), Err);
         }
 
+        pub fn set_disconnect_error(&self, err: Option<&str>) {
+            *self.disconnect_result.lock().unwrap() =
+                err.map(str::to_string).map_or(Ok(()), Err);
+        }
+
         pub fn take_calls(&self) -> Vec<ControlClientCall> {
             self.calls.lock().unwrap().drain(..).collect()
         }

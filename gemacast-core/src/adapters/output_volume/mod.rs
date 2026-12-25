@@ -1,4 +1,6 @@
 #[cfg(target_os = "windows")]
+pub mod default_output;
+#[cfg(target_os = "windows")]
 pub mod wasapi_endpoint;
 
 #[cfg(target_os = "linux")]

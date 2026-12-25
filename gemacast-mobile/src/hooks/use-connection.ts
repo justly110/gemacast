@@ -174,6 +174,7 @@ export async function disconnect(
   const state = store.getState();
 
   if (state.status === Status.Listening || state.status === Status.Idle || isDisconnecting) {
+    if (state.isLoading) store.getState().patch({ isLoading: false });
     return ok(true);
   }
 
@@ -256,6 +257,7 @@ export function handleStreamerTimeout(deviceId: string) {
       connectionHealth: 'lost',
       status: Status.Listening,
       connectedStreamer: null,
+      isLoading: false,
     });
     store.getState().resetMetrics();
     tauriBridge.killPlayback().catch(swallow);
@@ -270,6 +272,7 @@ export function handleForceDisconnect(forgetStreamer: boolean = true) {
     state.status === Status.Idle ||
     state.status === Status.Connecting
   ) {
+    if (state.isLoading) store.getState().patch({ isLoading: false });
     return;
   }
 
@@ -279,6 +282,7 @@ export function handleForceDisconnect(forgetStreamer: boolean = true) {
     status: Status.Listening,
     connectionHealth: 'ok',
     reconnectAttempts: 0,
+    isLoading: false,
     isSuspended: !forgetStreamer,
   });
   store.getState().resetMetrics();
@@ -320,6 +324,7 @@ export async function handleLinkLost() {
     state.status === Status.Idle ||
     state.status === Status.Connecting
   ) {
+    if (state.isLoading) store.getState().patch({ isLoading: false });
     return;
   }
 
@@ -331,6 +336,7 @@ export async function handleLinkLost() {
     status: Status.Listening,
     connectionHealth: 'lost',
     reconnectAttempts: 0,
+    isLoading: false,
     isSuspended: true,
   });
   store.getState().resetMetrics();

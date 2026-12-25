@@ -383,7 +383,9 @@ impl AudioService {
         if self.is_microphone_active.load(Ordering::Relaxed)
             || self.session.microphone_session_status().await.active
         {
-            self.stop_microphone_to_pc().await?;
+            // Replacing an existing microphone session must not resume the
+            // playback direction for one frame before we pause it again.
+            self.stop_microphone_session_local().await;
         }
 
         // When the PC is actively sending audio, pause its transmission for the
@@ -492,20 +494,7 @@ impl AudioService {
         Ok(())
     }
 
-    pub async fn stop_microphone_to_pc(&self) -> Result<(), String> {
-        let status = self.session.microphone_session_status().await;
-        if let (Some(ip), Some(device_id)) = (status.ip, status.device_id)
-            && let Ok(ip_addr) = ip.parse::<IpAddr>()
-        {
-            let client = self.client_factory.create(ip_addr);
-            if let Err(error) = client
-                .disconnect(DeviceId(device_id), StreamDirection::PhoneToPc)
-                .await
-            {
-                tracing::warn!("[AudioService] Failed to disconnect microphone session on PC: {error}");
-            }
-        }
-
+    async fn stop_microphone_session_local(&self) {
         self.session.stop_microphone_session().await;
         if let Err(error) = self.platform.sync_microphone_service(false) {
             tracing::warn!("[AudioService] Failed to stop microphone service: {error}");
@@ -514,7 +503,39 @@ impl AudioService {
         if !self.is_streaming.load(Ordering::Relaxed) {
             self.platform.set_streaming_flag(false);
         }
-        self.restore_auto_paused_playback().await
+    }
+
+    pub async fn stop_microphone_to_pc(&self) -> Result<(), String> {
+        let status = self.session.microphone_session_status().await;
+        let mut disconnect_error: Option<String> = None;
+        if let (Some(ip), Some(device_id)) = (status.ip, status.device_id)
+            && let Ok(ip_addr) = ip.parse::<IpAddr>()
+        {
+            let client = self.client_factory.create(ip_addr);
+            match client
+                .disconnect(DeviceId(device_id), StreamDirection::PhoneToPc)
+                .await
+            {
+                Ok(()) => {
+                    self.clear_auto_paused_playback();
+                }
+                Err(error) => {
+                    // PC may already have dropped the session; still stop local
+                    // capture immediately instead of leaving the mic hot.
+                    tracing::warn!("[AudioService] Failed to disconnect microphone session on PC: {error}");
+                    disconnect_error = Some(format!("通知电脑结束麦克风会话失败：{error}"));
+                }
+            }
+        }
+
+        self.stop_microphone_session_local().await;
+        let restore_error = self.restore_auto_paused_playback().await.err();
+        match (disconnect_error, restore_error) {
+            (Some(disconnect), Some(restore)) => Err(format!("{disconnect}；{restore}")),
+            (Some(disconnect), None) => Err(disconnect),
+            (None, Some(restore)) => Err(restore),
+            (None, None) => Ok(()),
+        }
     }
 
     pub async fn set_microphone_muted(&self, muted: bool) -> Result<(), String> {
@@ -523,30 +544,6 @@ impl AudioService {
 
     pub async fn microphone_status(&self) -> MicrophoneSessionStatus {
         self.session.microphone_session_status().await
-    }
-
-    #[cfg(not(target_os = "android"))]
-    pub fn microphone_status_blocking(&self) -> MicrophoneSessionStatus {
-        let mut status = MicrophoneSessionStatus {
-            active: self.is_microphone_active.load(Ordering::Relaxed),
-            ..MicrophoneSessionStatus::default()
-        };
-        if let Some(session) = self
-            .session
-            .as_any()
-            .and_then(|s| s.downcast_ref::<crate::adapters::TokioSessionManager>())
-        {
-            status = session.microphone_status_snapshot();
-        }
-        status
-    }
-
-    #[cfg(target_os = "android")]
-    pub fn microphone_status_blocking(&self) -> MicrophoneSessionStatus {
-        MicrophoneSessionStatus {
-            active: self.is_microphone_active.load(Ordering::Relaxed),
-            ..MicrophoneSessionStatus::default()
-        }
     }
 
     pub fn start_link_recovery(&self, ip: IpAddr, device_id: DeviceId) {
@@ -2180,6 +2177,58 @@ mod tests {
                 .expect_err("resume control failure must not be swallowed");
             assert!(error.contains("PC rejected resume"));
             assert!(!service.is_microphone_active.load(Ordering::Relaxed));
+        }
+
+        #[tokio::test]
+        async fn disconnect_failure_still_stops_local_microphone_and_reports_error() {
+            let client = Arc::new(
+                MockStreamerControlClient::new().with_session_credentials("mic-token", 42),
+            );
+            let (_session, _platform, service) = make_playing_mic_service(client.clone());
+            connect_playback(&service).await;
+            service.start_microphone_to_pc(mic_params()).await.unwrap();
+            client.take_calls();
+            client.set_disconnect_error(Some("PC unreachable"));
+
+            let error = service
+                .stop_microphone_to_pc()
+                .await
+                .expect_err("disconnect failure must be surfaced");
+            assert!(error.contains("PC unreachable"));
+            assert!(!service.is_microphone_active.load(Ordering::Relaxed));
+            assert!(!service.microphone_status().await.active);
+
+            let calls = client.take_calls();
+            assert!(
+                calls.iter().any(|call| matches!(
+                    call,
+                    ControlClientCall::SetPlaybackPaused { paused: false, .. }
+                )),
+                "playback must still resume after local microphone teardown, got {calls:?}"
+            );
+        }
+
+        #[tokio::test]
+        async fn restarting_microphone_does_not_resume_playback_between_sessions() {
+            let client = Arc::new(
+                MockStreamerControlClient::new().with_session_credentials("mic-token", 42),
+            );
+            let (_session, _platform, service) = make_playing_mic_service(client.clone());
+            connect_playback(&service).await;
+            service.start_microphone_to_pc(mic_params()).await.unwrap();
+            client.take_calls();
+
+            service.start_microphone_to_pc(mic_params()).await.unwrap();
+
+            let calls = client.take_calls();
+            assert!(
+                !calls.iter().any(|call| matches!(
+                    call,
+                    ControlClientCall::SetPlaybackPaused { paused: false, .. }
+                )),
+                "restarting mic must not flash playback back on, got {calls:?}"
+            );
+            assert!(service.is_microphone_active.load(Ordering::Relaxed));
         }
     }
 }

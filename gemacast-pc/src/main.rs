@@ -35,6 +35,8 @@ pub mod traits;
 mod tray;
 mod trusted_devices;
 mod updater;
+#[cfg(target_os = "windows")]
+mod ui;
 
 use crate::dialog as rfd;
 

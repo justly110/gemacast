@@ -265,6 +265,19 @@ impl SessionAuthorizer {
             .is_ok_and(|state| state.sessions.contains_key(&(device_id.clone(), direction)))
     }
 
+    pub fn current_generation(
+        &self,
+        device_id: &DeviceId,
+        direction: StreamDirection,
+    ) -> Option<SessionGeneration> {
+        self.state.lock().ok().and_then(|state| {
+            state
+                .sessions
+                .get(&(device_id.clone(), direction))
+                .map(|record| record.generation)
+        })
+    }
+
     pub fn revoke(
         &self,
         device_id: &DeviceId,

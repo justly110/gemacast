@@ -28,6 +28,15 @@ pub struct UserConfig {
     /// Optional proxy for updates only (e.g. "http://127.0.0.1:7890" or "socks5://127.0.0.1:10808").
     #[serde(default)]
     pub update_proxy: String,
+
+    /// Detect and temporarily isolate a virtual default render endpoint while
+    /// a phone microphone session is active.
+    #[serde(default = "default_true")]
+    pub isolate_microphone_output: bool,
+
+    /// Warn when the system default output points to a virtual cable endpoint.
+    #[serde(default = "default_true")]
+    pub warn_virtual_default_output: bool,
 }
 
 fn default_true() -> bool {
@@ -40,6 +49,8 @@ impl Default for UserConfig {
             launch_on_startup: true,
             welcome_dialog_shown: false,
             update_proxy: String::new(),
+            isolate_microphone_output: true,
+            warn_virtual_default_output: true,
         }
     }
 }
@@ -130,12 +141,16 @@ mod tests {
             launch_on_startup: false,
             welcome_dialog_shown: true,
             update_proxy: "socks5://127.0.0.1:10808".to_string(),
+            isolate_microphone_output: false,
+            warn_virtual_default_output: false,
         };
         let json = serde_json::to_string(&original).unwrap();
         let restored: UserConfig = serde_json::from_str(&json).unwrap();
         assert_eq!(original.launch_on_startup, restored.launch_on_startup);
         assert_eq!(original.welcome_dialog_shown, restored.welcome_dialog_shown);
         assert_eq!(original.update_proxy, restored.update_proxy);
+        assert_eq!(original.isolate_microphone_output, restored.isolate_microphone_output);
+        assert_eq!(original.warn_virtual_default_output, restored.warn_virtual_default_output);
     }
 
     #[test]

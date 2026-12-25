@@ -80,6 +80,43 @@ impl CommandHandler {
             AppCommand::CheckForUpdates => {
                 self.handle_check_for_updates();
             }
+            AppCommand::ForgetTrustedDevice(device_id) => {
+                if let Err(error) = self.trusted_devices.forget(&device_id) {
+                    tracing::warn!("[CommandHandler] Failed to forget trusted device: {error}");
+                }
+            }
+            AppCommand::SetIsolateMicrophoneOutput(enabled) => {
+                let mut cfg = crate::config::load_config();
+                cfg.isolate_microphone_output = enabled;
+                if let Err(error) = crate::config::save_config(&cfg) {
+                    tracing::warn!("[CommandHandler] Failed to save config: {error}");
+                }
+            }
+            AppCommand::SetWarnVirtualDefaultOutput(enabled) => {
+                let mut cfg = crate::config::load_config();
+                cfg.warn_virtual_default_output = enabled;
+                if let Err(error) = crate::config::save_config(&cfg) {
+                    tracing::warn!("[CommandHandler] Failed to save config: {error}");
+                }
+            }
+            AppCommand::SetUpdateProxy(proxy) => {
+                let mut cfg = crate::config::load_config();
+                cfg.update_proxy = proxy;
+                if let Err(error) = crate::config::save_config(&cfg) {
+                    tracing::warn!("[CommandHandler] Failed to save config: {error}");
+                }
+            }
+            AppCommand::SetLaunchOnStartup(enabled) => {
+                if let Err(error) = crate::autostart::set_autostart(enabled) {
+                    tracing::warn!("[CommandHandler] Failed to update autostart: {error}");
+                }
+                let mut cfg = crate::config::load_config();
+                cfg.launch_on_startup = enabled;
+                if let Err(error) = crate::config::save_config(&cfg) {
+                    tracing::warn!("[CommandHandler] Failed to save config: {error}");
+                }
+            }
+            AppCommand::RequestStateSnapshot => {}
         }
     }
 

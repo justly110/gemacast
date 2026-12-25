@@ -69,6 +69,7 @@ struct Inner {
     task_handles: Mutex<Vec<JoinHandle<()>>>,
     udp_local_addr: SocketAddr,
     adb_local_addr: SocketAddr,
+    failure_tx: Option<tokio::sync::mpsc::UnboundedSender<(DeviceId, String)>>,
 }
 
 impl Inner {
@@ -120,6 +121,26 @@ impl MicrophoneManager {
         adb_bind: SocketAddr,
         sink_factory: Arc<dyn VirtualMicSinkFactory>,
     ) -> Result<Arc<Self>, String> {
+        Self::with_bind_addrs_and_failure_tx(
+            authorizer,
+            is_broadcasting,
+            udp_bind,
+            adb_bind,
+            sink_factory,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn with_bind_addrs_and_failure_tx(
+        authorizer: SessionAuthorizer,
+        is_broadcasting: Arc<AtomicBool>,
+        udp_bind: SocketAddr,
+        adb_bind: SocketAddr,
+        sink_factory: Arc<dyn VirtualMicSinkFactory>,
+        failure_tx: Option<tokio::sync::mpsc::UnboundedSender<(DeviceId, String)>>,
+    ) -> Result<Arc<Self>, String> {
         let udp_socket = UdpSocket::bind(udp_bind)
             .await
             .map_err(|e| format!("failed to bind microphone UDP socket on {udp_bind}: {e}"))?;
@@ -160,6 +181,7 @@ impl MicrophoneManager {
             task_handles: Mutex::new(Vec::new()),
             udp_local_addr,
             adb_local_addr,
+            failure_tx,
         });
 
         let udp_handle = tokio::spawn(run_udp_loop(
@@ -409,6 +431,7 @@ async fn handle_adb_connection(weak: Weak<Inner>, mut socket: TcpStream) {
     // select branches instead of being dropped mid-`read_exact`.
     let mut frame_buf = vec![0u8; 4 + MAX_AUDIO_PACKET_LEN];
     let mut filled = 0usize;
+    let mut stopped_by_us = false;
 
     loop {
         let mut should_close = false;
@@ -475,7 +498,10 @@ async fn handle_adb_connection(weak: Weak<Inner>, mut socket: TcpStream) {
         }
 
         tokio::select! {
-            _ = stop_rx.changed() => break,
+            _ = stop_rx.changed() => {
+                stopped_by_us = true;
+                break;
+            }
             _ = tick.tick() => {
                 if !inner.authorizer.is_current(
                     &hs.device_id,
@@ -496,10 +522,22 @@ async fn handle_adb_connection(weak: Weak<Inner>, mut socket: TcpStream) {
 
     drop(stop_rx);
     let _ = socket.shutdown().await;
+    let should_notify = !stopped_by_us
+        && inner.authorizer.is_current(
+            &hs.device_id,
+            StreamDirection::PhoneToPc,
+            hs.generation,
+        );
+    let failure_tx = inner.failure_tx.clone();
     if let Ok(mut sessions) = inner.sessions.lock() {
         if let Some(entry) = sessions.get_mut(&hs.device_id) {
             if entry.generation == hs.generation.0 {
                 entry.tcp_connected = false;
+                if should_notify {
+                    if let Some(tx) = failure_tx {
+                        let _ = tx.send((hs.device_id.clone(), "手机麦克风数据连接已中断".to_string()));
+                    }
+                }
             }
         }
     }

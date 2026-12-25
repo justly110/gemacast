@@ -277,6 +277,57 @@ describe('StreamerList', () => {
     expect(screen.getByRole('region', { name: '手机麦克风状态' })).toBeTruthy();
   });
 
+  it('keeps muted state when status polling returns stale data', async () => {
+    let muted = false;
+    setupInvokeMock({
+      get_microphone_status: () => ({ ...ACTIVE_MIC_STATUS, muted }),
+      start_microphone_to_pc: undefined,
+      set_microphone_muted: () => {
+        muted = true;
+      },
+    });
+    useAppStore.getState().setDiscoveredStreamers([PC_STREAMER]);
+    render(<StreamerList />);
+
+    fireEvent.click(screen.getByText('手机作为麦克风'));
+    await waitFor(() => {
+      expect(screen.getByRole('region', { name: '手机麦克风状态' })).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByText('静音'));
+    await waitFor(() => {
+      expect(screen.getByText('取消静音')).toBeTruthy();
+    });
+    await new Promise((r) => setTimeout(r, 700));
+    expect(screen.getByText('取消静音')).toBeTruthy();
+  });
+
+  it('keeps direction buttons enabled while stopping the microphone', async () => {
+    const { promise: stopPromise, resolve: resolveStop } = Promise.withResolvers<void>();
+    setupInvokeMock({
+      get_microphone_status: () => ACTIVE_MIC_STATUS,
+      start_microphone_to_pc: undefined,
+      stop_microphone_to_pc: () => stopPromise,
+    });
+    useAppStore.getState().setDiscoveredStreamers([PC_STREAMER]);
+    render(<StreamerList />);
+
+    fireEvent.click(screen.getByText('手机作为麦克风'));
+    await waitFor(() => {
+      expect(screen.getByRole('region', { name: '手机麦克风状态' })).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByText('停止麦克风'));
+    expect(screen.queryByRole('region', { name: '手机麦克风状态' })).toBeNull();
+    expect(screen.getByText('手机作为麦克风').closest('button')?.disabled).toBe(false);
+    expect(screen.getByText('播放电脑声音').closest('button')?.disabled).toBe(false);
+
+    resolveStop?.();
+    await waitFor(() => {
+      expect(invokeCalls.some((c) => c.cmd === 'stop_microphone_to_pc')).toBe(true);
+    });
+  });
+
   it('starts the microphone without disconnecting an active playback connection', async () => {
     useAppStore.getState().patch({
       connectedStreamer: PC_STREAMER,

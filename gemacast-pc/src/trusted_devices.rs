@@ -117,6 +117,13 @@ impl TrustedDeviceStore {
             })
     }
 
+    pub fn all_trusted(&self) -> Vec<TrustedDevice> {
+        self.state
+            .lock()
+            .map(|state| state.devices.values().cloned().collect())
+            .unwrap_or_default()
+    }
+
     pub fn public_key(&self, device_id: &DeviceId) -> Option<String> {
         self.state.lock().ok().and_then(|state| {
             if state.revoked.contains(device_id) {

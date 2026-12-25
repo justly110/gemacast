@@ -44,33 +44,35 @@ export function StreamerList() {
   const currentAudioSource = useAppStore((s) => s.currentAudioSource);
 
   const [micStatus, setMicStatus] = useState<MicrophoneStatus>(INACTIVE_MIC_STATUS);
-  const [micBusy, setMicBusy] = useState(false);
+  const [micStarting, setMicStarting] = useState(false);
+  const [micStopping, setMicStopping] = useState(false);
   const [micError, setMicError] = useState<string | null>(null);
-  const micActiveRef = useRef(false);
-  micActiveRef.current = micStatus.active;
+  const micBusy = micStarting || micStopping;
+  const activeRequestIdRef = useRef(0);
+  const sessionEpochRef = useRef(0);
+  const stopInFlightRef = useRef<Promise<void> | null>(null);
 
   useEffect(() => {
-    let cancelled = false;
+    const requestId = ++activeRequestIdRef.current;
     tauriBridge
       .getMicrophoneStatus()
       .then((current) => {
-        if (!cancelled && isMicrophoneStatus(current)) {
+        if (requestId !== activeRequestIdRef.current) return;
+        if (isMicrophoneStatus(current)) {
           setMicStatus(current);
         }
       })
       .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
   }, []);
 
   useEffect(() => {
     if (!micStatus.active) return;
     const timer = setInterval(() => {
+      const requestId = ++activeRequestIdRef.current;
       tauriBridge
         .getMicrophoneStatus()
         .then((current) => {
-          if (!micActiveRef.current) return;
+          if (requestId !== activeRequestIdRef.current) return;
           if (isMicrophoneStatus(current)) {
             setMicStatus(current);
           }
@@ -115,13 +117,19 @@ export function StreamerList() {
   };
 
   const handlePlayPcSound = async (streamer: DiscoveredStreamer, isConnected: boolean) => {
-    if (micBusy) return;
+    if (micStarting) return;
     await handleToggle(streamer, isConnected);
   };
 
   const handleStartMicrophone = async (streamer: DiscoveredStreamer) => {
-    if (micBusy) return;
-    setMicBusy(true);
+    if (micStarting) return;
+    // Let a pending stop finish first so a quick re-tap still starts a fresh
+    // microphone session instead of being silently ignored.
+    if (stopInFlightRef.current) {
+      await stopInFlightRef.current.catch(() => {});
+    }
+    if (micStarting) return;
+    setMicStarting(true);
     setMicError(null);
     try {
       const ip = streamer.addr.split(':')[0];
@@ -135,9 +143,13 @@ export function StreamerList() {
         deviceName: deviceInfo.deviceName,
         mode,
       });
+      const requestId = ++activeRequestIdRef.current;
+      const epoch = ++sessionEpochRef.current;
       const current = await tauriBridge.getMicrophoneStatus().catch(() => null);
+      if (requestId !== activeRequestIdRef.current) return;
       if (isMicrophoneStatus(current)) {
         setMicStatus(current);
+        sessionEpochRef.current = epoch;
       } else {
         setMicStatus({
           active: true,
@@ -150,21 +162,30 @@ export function StreamerList() {
         });
       }
     } catch (e) {
+      ++activeRequestIdRef.current;
+      ++sessionEpochRef.current;
       setMicStatus(INACTIVE_MIC_STATUS);
       setMicError(errorMessage(e));
     } finally {
-      micActiveRef.current = false;
-      setMicBusy(false);
+      setMicStarting(false);
     }
   };
 
   const handleToggleMicMute = async () => {
     if (micBusy || !micStatus.active) return;
+    const epoch = sessionEpochRef.current;
     const nextMuted = !micStatus.muted;
     setMicStatus((prev) => ({ ...prev, muted: nextMuted }));
     try {
       await tauriBridge.setMicrophoneMuted({ muted: nextMuted });
+      const requestId = ++activeRequestIdRef.current;
+      const current = await tauriBridge.getMicrophoneStatus().catch(() => null);
+      if (epoch !== sessionEpochRef.current || requestId !== activeRequestIdRef.current) return;
+      if (isMicrophoneStatus(current)) {
+        setMicStatus((prev) => ({ ...prev, muted: current.muted }));
+      }
     } catch (e) {
+      if (epoch !== sessionEpochRef.current) return;
       setMicStatus((prev) => ({ ...prev, muted: !nextMuted }));
       setMicError(errorMessage(e));
     }
@@ -172,16 +193,26 @@ export function StreamerList() {
 
   const handleStopMicrophone = async () => {
     if (micBusy) return;
-    setMicBusy(true);
+    setMicStopping(true);
+    // Invalidate all in-flight polling and mute responses immediately.
+    ++activeRequestIdRef.current;
+    ++sessionEpochRef.current;
+    setMicStatus(INACTIVE_MIC_STATUS);
+    const task = (async () => {
+      try {
+        await tauriBridge.stopMicrophoneToPc();
+        setMicError(null);
+      } catch (e) {
+        setMicError(errorMessage(e));
+      } finally {
+        setMicStopping(false);
+      }
+    })();
+    stopInFlightRef.current = task;
     try {
-      await tauriBridge.stopMicrophoneToPc();
-      setMicError(null);
-    } catch (e) {
-      setMicError(errorMessage(e));
+      await task;
     } finally {
-      micActiveRef.current = false;
-      setMicStatus(INACTIVE_MIC_STATUS);
-      setMicBusy(false);
+      stopInFlightRef.current = null;
     }
   };
 
@@ -258,7 +289,7 @@ export function StreamerList() {
           <div className="flex items-center gap-2">
             <button
               type="button"
-              disabled={micBusy}
+              disabled={micStopping}
               onClick={handleToggleMicMute}
               className="inline-flex flex-1 items-center justify-center rounded-full border border-white/60 bg-white/50 px-3.5 py-2 text-xs font-semibold text-foreground backdrop-blur-md transition-all duration-200 hover:bg-primary/15 active:scale-[0.97] disabled:opacity-40 dark:border-white/15 dark:bg-white/[0.06]"
             >
@@ -314,7 +345,7 @@ export function StreamerList() {
                   onSourceChange={handleSourceChange}
                   onPlayPcSound={() => handlePlayPcSound(streamer, isConnected)}
                   onStartMicrophone={() => handleStartMicrophone(streamer)}
-                  microphoneBusy={micBusy}
+                  microphoneBusy={micStarting}
                 />
               );
             })}

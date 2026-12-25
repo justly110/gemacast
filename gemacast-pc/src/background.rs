@@ -116,18 +116,112 @@ struct BackgroundEngine {
     ws_connections: WsConnectionMap,
     authorizer: SessionAuthorizer,
     trusted_devices: TrustedDeviceStore,
+    pc_identity: crate::pc_identity::PcIdentity,
     event_loop_proxy: EventLoopProxy<TrayEvent>,
 }
 
 impl BackgroundEngine {
     fn new(event_loop_proxy: EventLoopProxy<TrayEvent>) -> Self {
+        let pc_identity = crate::pc_identity::PcIdentity::load_default().unwrap_or_else(|error| {
+            tracing::error!("[BackgroundEngine] Failed to load PC identity: {error}");
+            std::process::exit(1);
+        });
         Self {
             registry: Arc::new(SharedMapDeviceRegistry::new()),
             is_broadcasting: Arc::new(AtomicBool::new(true)),
             ws_connections: Arc::new(Mutex::new(Default::default())),
             authorizer: SessionAuthorizer::default(),
             trusted_devices: TrustedDeviceStore::load_default(),
+            pc_identity,
             event_loop_proxy,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_snapshot(
+        registry: &SharedMapDeviceRegistry,
+        is_broadcasting: &AtomicBool,
+        authorizer: &SessionAuthorizer,
+        trusted_devices: &TrustedDeviceStore,
+        ws_connections: &WsConnectionMap,
+        pc_identity: &crate::pc_identity::PcIdentity,
+        microphone: &dyn MicrophoneController,
+    ) -> crate::events::PcUiState {
+        use crate::events::{DeviceUiState, PcUiState, TrustedDeviceUiState};
+        use crate::traits::DeviceRegistry;
+        use gemacast_core::control::types::StreamDirection;
+        use gemacast_core::ports::output_volume::OutputVolumeReader;
+
+        let devices = registry
+            .all_devices()
+            .into_iter()
+            .map(|(device_id, device)| DeviceUiState {
+                name: device.device_name,
+                device_id: device_id.0.clone(),
+                addr: device.addr.to_string(),
+                transport: format!("{:?}", device.transport),
+                playback_active: authorizer
+                    .has_session(&device_id, StreamDirection::PcToPhone),
+                microphone_active: microphone.is_active(&device_id)
+                    || authorizer
+                        .has_session(&device_id, StreamDirection::PhoneToPc),
+                ws_connected: ws_connections
+                    .lock()
+                    .map(|map| {
+                        map.contains_key(&(device_id.clone(), StreamDirection::PcToPhone))
+                            || map.contains_key(&(device_id.clone(), StreamDirection::PhoneToPc))
+                    })
+                    .unwrap_or(false),
+            })
+            .collect();
+        let trusted_devices = trusted_devices
+            .all_trusted()
+            .into_iter()
+            .map(|device| TrustedDeviceUiState {
+                device_id: device.device_id.0,
+                name: device.device_name,
+                key_fingerprint: crate::pc_identity::short_fingerprint(&device.public_key),
+            })
+            .collect();
+
+        #[cfg(target_os = "windows")]
+        let (default_output_name, default_output_is_virtual, virtual_output_warning) = {
+            use gemacast_core::adapters::output_volume::default_output::{
+                default_render_endpoint, is_virtual_output_name, virtual_output_warning,
+            };
+            match default_render_endpoint() {
+                Some(endpoint) => {
+                    let is_virtual = is_virtual_output_name(&endpoint.name);
+                    let warning = if is_virtual && crate::config::load_config().warn_virtual_default_output {
+                        Some(virtual_output_warning(&endpoint.name))
+                    } else {
+                        None
+                    };
+                    (Some(endpoint.name), is_virtual, warning)
+                }
+                None => (None, false, None),
+            }
+        };
+        #[cfg(not(target_os = "windows"))]
+        let (default_output_name, default_output_is_virtual, virtual_output_warning) =
+            (None, false, None);
+
+        PcUiState {
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            is_broadcasting: is_broadcasting.load(Ordering::Relaxed),
+            pc_device_id: pc_identity.device_id().0.clone(),
+            pc_certificate_fingerprint: pc_identity.fingerprint().to_string(),
+            local_ip: gemacast_core::network::interface::get_local_ip()
+                .map(|ip| ip.to_string())
+                .ok(),
+            pc_output_volume: gemacast_core::adapters::output_volume::PlatformOutputVolumeReader::new()
+                .read(),
+            default_output_name,
+            default_output_is_virtual,
+            virtual_output_warning,
+            devices,
+            trusted_devices,
+            update_status: String::new(),
         }
     }
 
@@ -457,6 +551,7 @@ impl EngineReady {
         );
 
         let error_notifier = WsErrorNotifier::new(self.ws_connections.clone());
+        let mic_error_notifier = error_notifier.clone();
         let (session_failure_tx, mut session_failure_rx) =
             tokio::sync::mpsc::unbounded_channel::<StreamSessionFailure>();
         let engine = AudioStreamEngine::new(DefaultCaptureFactory, true, error_notifier)
@@ -468,12 +563,41 @@ impl EngineReady {
             self.tray.clone(),
         );
 
-        let microphone: Arc<dyn MicrophoneController> = Arc::new(
-            MicrophoneControllerAdapter::new(
-                self.authorizer.clone(),
-                self.is_broadcasting.clone(),
-            ),
+        let (microphone_adapter, mut mic_failure_rx) = MicrophoneControllerAdapter::new(
+            self.authorizer.clone(),
+            self.is_broadcasting.clone(),
         );
+        let microphone: Arc<dyn MicrophoneController> = Arc::new(microphone_adapter);
+        let microphone_arc = microphone.clone();
+        let mic_failure_registry = self.registry.clone();
+        let mic_failure_tray = self.tray.clone();
+        let mic_failure_notifier = self.notifier.clone();
+        let mic_failure_authorizer = self.authorizer.clone();
+        let mic_failure_audio = self.audio.clone();
+        let mic_failure_microphone = microphone.clone();
+        set.spawn(async move {
+            while let Some((device_id, message)) = mic_failure_rx.recv().await {
+                let generation = mic_failure_authorizer
+                    .current_generation(&device_id, gemacast_core::control::types::StreamDirection::PhoneToPc);
+                let _ = control_dispatcher::stop_direction_session(
+                    mic_failure_registry.as_ref(),
+                    mic_failure_tray.as_ref(),
+                    mic_failure_audio.as_ref(),
+                    mic_failure_microphone.as_ref(),
+                    mic_failure_notifier.as_ref(),
+                    &mic_failure_authorizer,
+                    device_id.clone(),
+                    gemacast_core::control::types::StreamDirection::PhoneToPc,
+                )
+                .await;
+                mic_failure_authorizer.revoke(
+                    &device_id,
+                    gemacast_core::control::types::StreamDirection::PhoneToPc,
+                    generation,
+                );
+                mic_error_notifier.notify_error_for_any_direction(&device_id, message);
+            }
+        });
 
         let failure_registry = self.registry.clone();
         let failure_tray = self.tray.clone();
@@ -536,6 +660,7 @@ impl EngineReady {
             self.tray.clone(),
             self.audio.clone(),
             microphone.clone(),
+            self.notifier.clone(),
             self.authorizer.clone(),
         );
 
@@ -573,16 +698,16 @@ impl EngineReady {
         );
 
         let handler = Arc::new(command_handler::CommandHandler {
-            is_broadcasting: self.is_broadcasting,
+            is_broadcasting: self.is_broadcasting.clone(),
             streamer_id,
             streamer_name,
-            registry: self.registry,
+            registry: self.registry.clone(),
             tray: self.tray.clone(),
             audio: self.audio,
-            microphone,
+            microphone: microphone.clone(),
             notifier: self.notifier,
-            authorizer: self.authorizer,
-            trusted_devices: self.trusted_devices,
+            authorizer: self.authorizer.clone(),
+            trusted_devices: self.trusted_devices.clone(),
             device_auth,
         });
 
@@ -596,9 +721,41 @@ impl EngineReady {
 
         crate::tasks::updater::spawn_update_checker(&mut set, self.tray.clone());
 
+        let ui_registry = self.registry.clone();
+        let ui_broadcasting = self.is_broadcasting.clone();
+        let ui_authorizer = self.authorizer.clone();
+        let ui_trusted = self.trusted_devices.clone();
+        let ui_ws = self.ws_connections.clone();
+        let ui_identity = self.pc_identity.clone();
+        let ui_proxy = self.event_loop_proxy.clone();
+        let ui_microphone = microphone_arc.clone();
+        let mut last_warning: Option<String> = None;
+        let mut ui_ticker = tokio::time::interval(std::time::Duration::from_secs(1));
+        ui_ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
         loop {
             tokio::select! {
                 _ = &mut engine_shutdown_rx => break,
+                _ = ui_ticker.tick() => {
+                    let snapshot = BackgroundEngine::build_snapshot(
+                        &ui_registry,
+                        &ui_broadcasting,
+                        &ui_authorizer,
+                        &ui_trusted,
+                        &ui_ws,
+                        &ui_identity,
+                        ui_microphone.as_ref(),
+                    );
+                    if let Some(warning) = snapshot.virtual_output_warning.clone()
+                        && last_warning.as_ref() != Some(&warning)
+                    {
+                        last_warning = Some(warning.clone());
+                        let _ = ui_proxy.send_event(TrayEvent::VirtualOutputWarning(warning));
+                    } else if snapshot.virtual_output_warning.is_none() {
+                        last_warning = None;
+                    }
+                    let _ = ui_proxy.send_event(TrayEvent::StateSnapshot(snapshot));
+                }
                 completed = set.join_next() => {
                     match completed {
                         Some(Ok(())) => {}
