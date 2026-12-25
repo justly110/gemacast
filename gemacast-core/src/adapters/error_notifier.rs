@@ -9,14 +9,15 @@ use std::sync::{Arc, Mutex};
 
 use tokio::sync::mpsc;
 
-use crate::control::types::WsEvent;
+use crate::control::types::{StreamDirection, WsEvent};
 use crate::domain::types::DeviceId;
 use crate::ports::error_notifier::ErrorNotifier;
 
 /// Type alias for the shared WebSocket connection map.
 ///
-/// Maps `DeviceId` → `mpsc::Sender<WsEvent>` for each active WebSocket connection.
-pub type WsConnectionMap = Arc<Mutex<HashMap<DeviceId, mpsc::Sender<WsEvent>>>>;
+/// Maps `(DeviceId, StreamDirection)` → `mpsc::Sender<WsEvent>` for each active
+/// WebSocket connection.
+pub type WsConnectionMap = Arc<Mutex<HashMap<(DeviceId, StreamDirection), mpsc::Sender<WsEvent>>>>;
 
 /// Notifies connected players about engine errors via WebSocket.
 ///
@@ -39,7 +40,9 @@ impl ErrorNotifier for WsErrorNotifier {
     fn notify_error(&self, device_id: &DeviceId, message: String) {
         let ws_tx = {
             let connections = self.ws_connections.lock().unwrap();
-            connections.get(device_id).cloned()
+            connections
+                .get(&(device_id.clone(), StreamDirection::PcToPhone))
+                .cloned()
         };
 
         if let Some(tx) = ws_tx {

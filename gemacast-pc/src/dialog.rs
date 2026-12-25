@@ -8,6 +8,7 @@ pub struct MessageDialog {
     description: String,
     level: MessageLevel,
     buttons: MessageButtons,
+    topmost: bool,
 }
 
 impl MessageDialog {
@@ -32,6 +33,11 @@ impl MessageDialog {
 
     pub fn set_buttons(mut self, buttons: MessageButtons) -> Self {
         self.buttons = buttons;
+        self
+    }
+
+    pub fn set_topmost(mut self, topmost: bool) -> Self {
+        self.topmost = topmost;
         self
     }
 
@@ -68,8 +74,8 @@ mod windows {
                 TaskDialogIndirect,
             },
             WindowsAndMessaging::{
-                ICON_BIG, ICON_SMALL, IDCANCEL, IDNO, IDOK, IDYES, LoadIconW, SendMessageW,
-                WM_SETICON,
+                HWND_TOPMOST, ICON_BIG, ICON_SMALL, IDCANCEL, IDNO, IDOK, IDYES, LoadIconW,
+                SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SendMessageW, SetWindowPos, WM_SETICON,
             },
         },
     };
@@ -105,7 +111,7 @@ mod windows {
             cbSize: std::mem::size_of::<TASKDIALOGCONFIG>() as u32,
             hwndParent: std::ptr::null_mut(),
             hInstance: std::ptr::null_mut(),
-            dwFlags: TDF_ALLOW_DIALOG_CANCELLATION | TDF_SIZE_TO_CONTENT,
+            dwFlags: dialog_flags(),
             dwCommonButtons: common_buttons,
             pszWindowTitle: title.as_ptr(),
             Anonymous1: TASKDIALOGCONFIG_0 {
@@ -128,7 +134,7 @@ mod windows {
             },
             pszFooter: std::ptr::null(),
             pfCallback: Some(set_dialog_icon),
-            lpCallbackData: 0,
+            lpCallbackData: dialog.topmost as isize,
             cxWidth: 0,
         };
 
@@ -147,6 +153,14 @@ mod windows {
         }
 
         map_result(selected_button, dialog.buttons)
+    }
+
+    fn dialog_flags() -> u32 {
+        TDF_ALLOW_DIALOG_CANCELLATION | TDF_SIZE_TO_CONTENT
+    }
+
+    fn topmost_insert_after(topmost: bool) -> Option<HWND> {
+        topmost.then_some(HWND_TOPMOST)
     }
 
     fn button_config(buttons: &MessageButtons) -> (i32, Vec<(i32, Vec<u16>)>) {
@@ -221,9 +235,23 @@ mod windows {
         notification: TASKDIALOG_NOTIFICATIONS,
         _wparam: WPARAM,
         _lparam: LPARAM,
-        _callback_data: isize,
+        callback_data: isize,
     ) -> i32 {
         if notification == TDN_CREATED {
+            if let Some(insert_after) = topmost_insert_after(callback_data != 0) {
+                unsafe {
+                    SetWindowPos(
+                        hwnd,
+                        insert_after,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+                    );
+                }
+            }
+
             let instance = unsafe { GetModuleHandleW(std::ptr::null()) };
             if !instance.is_null() {
                 let icon = unsafe { LoadIconW(instance, APPLICATION_ICON_ID as *const u16) };
@@ -242,6 +270,20 @@ mod windows {
     #[cfg(test)]
     mod tests {
         use super::*;
+
+        #[test]
+        fn dialog_flags_exclude_topmost_override() {
+            assert_eq!(
+                dialog_flags(),
+                TDF_ALLOW_DIALOG_CANCELLATION | TDF_SIZE_TO_CONTENT
+            );
+        }
+
+        #[test]
+        fn topmost_placement_is_opt_in() {
+            assert_eq!(topmost_insert_after(false), None);
+            assert_eq!(topmost_insert_after(true), Some(HWND_TOPMOST));
+        }
 
         #[test]
         fn wide_strings_are_null_terminated() {

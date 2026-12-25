@@ -116,20 +116,6 @@ export function StreamerList() {
 
   const handlePlayPcSound = async (streamer: DiscoveredStreamer, isConnected: boolean) => {
     if (micBusy) return;
-    if (micStatus.active) {
-      setMicBusy(true);
-      let stopError: string | null = null;
-      try {
-        await tauriBridge.stopMicrophoneToPc();
-      } catch (e) {
-        stopError = errorMessage(e);
-      } finally {
-        micActiveRef.current = false;
-        setMicStatus(INACTIVE_MIC_STATUS);
-        setMicBusy(false);
-      }
-      setMicError(stopError);
-    }
     await handleToggle(streamer, isConnected);
   };
 
@@ -142,9 +128,6 @@ export function StreamerList() {
       const mode = streamer.addr.startsWith('127.0.0.1')
         ? ConnectionMode.Adb
         : useAppStore.getState().settings.mode;
-      if (useAppStore.getState().connectedStreamer) {
-        await disconnect();
-      }
       const deviceInfo = useAppStore.getState().deviceInfo;
       await tauriBridge.startMicrophoneToPc({
         ip,
@@ -192,12 +175,14 @@ export function StreamerList() {
     setMicBusy(true);
     try {
       await tauriBridge.stopMicrophoneToPc();
+      setMicError(null);
+    } catch (e) {
+      setMicError(errorMessage(e));
     } finally {
       micActiveRef.current = false;
       setMicStatus(INACTIVE_MIC_STATUS);
       setMicBusy(false);
     }
-    setMicError(null);
   };
 
   const handlePlayPause = async () => {

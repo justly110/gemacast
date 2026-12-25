@@ -292,10 +292,15 @@ async fn run_udp_loop(weak: Weak<Inner>, socket: Arc<UdpSocket>) {
 
         let authed = inner
             .authorizer
-            .authenticate(&DeviceId(parsed.device_id.to_string()), parsed.session_token)
+            .authenticate(
+                &DeviceId(parsed.device_id.to_string()),
+                StreamDirection::PhoneToPc,
+                parsed.session_token,
+            )
             .is_some_and(|session| {
                 session.generation == parsed.generation
                     && session.generation.0 == parsed.generation.0
+                    && session.direction == StreamDirection::PhoneToPc
             });
         if !authed {
             continue;
@@ -426,7 +431,11 @@ async fn handle_adb_connection(weak: Weak<Inner>, mut socket: TcpStream) {
                 should_close = true;
                 break;
             };
-            if !inner.authorizer.is_current(&hs.device_id, hs.generation) {
+            if !inner.authorizer.is_current(
+                &hs.device_id,
+                StreamDirection::PhoneToPc,
+                hs.generation,
+            ) {
                 should_close = true;
                 break;
             }
@@ -468,7 +477,11 @@ async fn handle_adb_connection(weak: Weak<Inner>, mut socket: TcpStream) {
         tokio::select! {
             _ = stop_rx.changed() => break,
             _ = tick.tick() => {
-                if !inner.authorizer.is_current(&hs.device_id, hs.generation) {
+                if !inner.authorizer.is_current(
+                    &hs.device_id,
+                    StreamDirection::PhoneToPc,
+                    hs.generation,
+                ) {
                     break;
                 }
             }
@@ -650,7 +663,9 @@ mod tests {
     async fn udp_valid_packets_produce_pcm_and_bad_inputs_are_dropped() {
         let authorizer = SessionAuthorizer::default();
         let device_id = DeviceId("udp-phone-1".into());
-        let (token, generation) = authorizer.issue(device_id.clone()).unwrap();
+        let (token, generation) = authorizer
+            .issue(device_id.clone(), StreamDirection::PhoneToPc)
+            .unwrap();
         let (factory, rx) = TestSinkFactory::new();
         let manager = make_manager(authorizer.clone(), Arc::new(factory)).await;
         let (udp_addr, _) = manager.local_addrs();
@@ -722,7 +737,7 @@ mod tests {
         assert_eq!(count_nonzero_pcm(&rx, Duration::from_millis(100)), 0);
 
         // Revoke token -> further valid datagrams are ignored.
-        assert!(authorizer.revoke(&device_id, None));
+        assert!(authorizer.revoke(&device_id, StreamDirection::PhoneToPc, None));
         for pkt in &frames {
             let dgram = encode_mic_udp_datagram(
                 &device_id,
@@ -742,7 +757,9 @@ mod tests {
     async fn udp_source_ip_mismatch_and_sink_failure_leave_no_session() {
         let authorizer = SessionAuthorizer::default();
         let device_id = DeviceId("udp-phone-ip".into());
-        let (token, generation) = authorizer.issue(device_id.clone()).unwrap();
+        let (token, generation) = authorizer
+            .issue(device_id.clone(), StreamDirection::PhoneToPc)
+            .unwrap();
         let (factory, rx) = TestSinkFactory::new();
         let factory_arc = Arc::new(factory);
         let manager = MicrophoneManager::with_bind_addrs(
@@ -781,7 +798,9 @@ mod tests {
         // Missing virtual endpoint: start fails and does not leave an active session.
         factory_arc.fail_create.store(true, Ordering::Relaxed);
         let other = DeviceId("udp-phone-missing".into());
-        let (tok2, gen2) = SessionAuthorizer::default().issue(other.clone()).unwrap();
+        let (tok2, gen2) = SessionAuthorizer::default()
+            .issue(other.clone(), StreamDirection::PhoneToPc)
+            .unwrap();
         let err = manager
             .start_session(udp_spec(&other, &tok2, gen2, "127.0.0.1:1234".parse().unwrap()))
             .await
@@ -847,7 +866,9 @@ mod tests {
     async fn adb_valid_stream_and_duplicate_socket_handling() {
         let authorizer = SessionAuthorizer::default();
         let device_id = DeviceId("adb-phone-1".into());
-        let (token, generation) = authorizer.issue(device_id.clone()).unwrap();
+        let (token, generation) = authorizer
+            .issue(device_id.clone(), StreamDirection::PhoneToPc)
+            .unwrap();
         let (factory, rx) = TestSinkFactory::new();
         let manager = make_manager(authorizer, Arc::new(factory)).await;
         let (_, adb_addr) = manager.local_addrs();
@@ -884,7 +905,9 @@ mod tests {
         ] {
             let authorizer = SessionAuthorizer::default();
             let device_id = DeviceId("adb-phone-bad".into());
-            let (token, generation) = authorizer.issue(device_id.clone()).unwrap();
+            let (token, generation) = authorizer
+            .issue(device_id.clone(), StreamDirection::PhoneToPc)
+            .unwrap();
             let (factory, rx) = TestSinkFactory::new();
             let manager = make_manager(authorizer, Arc::new(factory)).await;
             let (_, adb_addr) = manager.local_addrs();
@@ -922,7 +945,9 @@ mod tests {
         for bad_len in [u32::MAX, 2u32] {
             let authorizer = SessionAuthorizer::default();
             let device_id = DeviceId("adb-malformed".into());
-            let (token, generation) = authorizer.issue(device_id.clone()).unwrap();
+            let (token, generation) = authorizer
+            .issue(device_id.clone(), StreamDirection::PhoneToPc)
+            .unwrap();
             let (factory, rx) = TestSinkFactory::new();
             let manager = make_manager(authorizer, Arc::new(factory)).await;
             let (_, adb_addr) = manager.local_addrs();
@@ -959,7 +984,9 @@ mod tests {
     async fn adb_fragmented_and_coalesced_frames_decode_without_loss() {
         let authorizer = SessionAuthorizer::default();
         let device_id = DeviceId("adb-fragmented".into());
-        let (token, generation) = authorizer.issue(device_id.clone()).unwrap();
+        let (token, generation) = authorizer
+            .issue(device_id.clone(), StreamDirection::PhoneToPc)
+            .unwrap();
         let (factory, rx) = TestSinkFactory::new();
         let manager = make_manager(authorizer, Arc::new(factory)).await;
         let (_, adb_addr) = manager.local_addrs();
@@ -1032,8 +1059,12 @@ mod tests {
         let authorizer = SessionAuthorizer::default();
         let device_a = DeviceId("adb-stop-a".into());
         let device_b = DeviceId("adb-stop-b".into());
-        let (token_a, gen_a) = authorizer.issue(device_a.clone()).unwrap();
-        let (token_b, gen_b) = authorizer.issue(device_b.clone()).unwrap();
+        let (token_a, gen_a) = authorizer
+            .issue(device_a.clone(), StreamDirection::PhoneToPc)
+            .unwrap();
+        let (token_b, gen_b) = authorizer
+            .issue(device_b.clone(), StreamDirection::PhoneToPc)
+            .unwrap();
         let (factory, _rx) = TestSinkFactory::new();
         let manager = make_manager(authorizer, Arc::new(factory)).await;
         let (_, adb_addr) = manager.local_addrs();

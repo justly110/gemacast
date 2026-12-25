@@ -91,6 +91,21 @@ impl AudioController for ChannelAudioController {
             .map_err(|_| "audio engine dropped the bitrate acknowledgement".to_string())?
     }
 
+    async fn set_playback_paused(&self, device_id: DeviceId, paused: bool) -> Result<(), String> {
+        let (reply, response) = tokio::sync::oneshot::channel();
+        self.tx
+            .send(AudioStreamCommand::SetPlaybackPaused {
+                device_id,
+                paused,
+                reply,
+            })
+            .await
+            .map_err(|_| "audio engine is unavailable".to_string())?;
+        response.await.map_err(|_| {
+            "audio engine dropped the playback pause acknowledgement".to_string()
+        })?
+    }
+
     async fn shutdown(&self) -> Result<(), String> {
         let (reply, response) = tokio::sync::oneshot::channel();
         self.tx

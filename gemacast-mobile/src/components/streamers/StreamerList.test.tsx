@@ -251,13 +251,12 @@ describe('StreamerList', () => {
     expect(invokeCalls.some((c) => c.cmd === 'start_microphone_to_pc')).toBe(false);
   });
 
-  it('stops the active microphone and connects playback when switching direction', async () => {
-    useAppStore.getState().patch({ connectedStreamer: PC_STREAMER, status: Status.Connected });
+  it('keeps the active microphone running when starting playback', async () => {
     setupInvokeMock({
       get_microphone_status: () => ACTIVE_MIC_STATUS,
-      disconnect_from_streamer: undefined,
-      kill_playback: undefined,
-      stop_microphone_to_pc: undefined,
+      connect_to_streamer: undefined,
+      get_audio_sources: [[], { supportsProcessCapture: false, supportsVolumeSync: false }],
+      get_process_list: [],
     });
     useAppStore.getState().setDiscoveredStreamers([PC_STREAMER]);
     render(<StreamerList />);
@@ -268,9 +267,39 @@ describe('StreamerList', () => {
     fireEvent.click(screen.getByText('播放电脑声音'));
 
     await waitFor(() => {
-      expect(invokeCalls.some((c) => c.cmd === 'stop_microphone_to_pc')).toBe(true);
-      expect(screen.queryByRole('region', { name: '手机麦克风状态' })).toBeNull();
+      expect(invokeCalls.some((c) => c.cmd === 'connect_to_streamer')).toBe(true);
     });
-    expect(invokeCalls.some((c) => c.cmd === 'connect_to_streamer')).toBe(false);
+    expect(invokeCalls.some((c) => c.cmd === 'stop_microphone_to_pc')).toBe(false);
+    expect(invokeCalls.some((c) => c.cmd === 'disconnect_from_streamer')).toBe(false);
+    expect(screen.getByRole('region', { name: '手机麦克风状态' })).toBeTruthy();
+  });
+
+  it('starts the microphone without disconnecting an active playback connection', async () => {
+    useAppStore.getState().patch({
+      connectedStreamer: PC_STREAMER,
+      status: Status.Playing,
+      discoveredStreamers: [PC_STREAMER],
+    });
+    setupInvokeMock({
+      get_microphone_status: () => ACTIVE_MIC_STATUS,
+      start_microphone_to_pc: undefined,
+    });
+    render(<StreamerList />);
+
+    fireEvent.click(screen.getByText('手机作为麦克风'));
+
+    await waitFor(() => {
+      expect(screen.getByRole('region', { name: '手机麦克风状态' })).toBeTruthy();
+    });
+    expect(
+      invokeCalls.some(
+        (c) =>
+          c.cmd === 'disconnect_from_streamer' ||
+          c.cmd === 'kill_playback' ||
+          c.cmd === 'stop_microphone_to_pc',
+      ),
+    ).toBe(false);
+    expect(screen.getByRole('button', { name: /暂停/i })).toBeTruthy();
+    expect(screen.getByText('断开')).toBeTruthy();
   });
 });

@@ -6,13 +6,14 @@ use tokio::sync::{broadcast, mpsc};
 
 use gemacast_core::control::http::send_ws_event;
 use gemacast_core::control::messages::ControlMessage;
-use gemacast_core::control::types::WsEvent;
+use gemacast_core::control::types::{StreamDirection, WsEvent};
 use gemacast_core::domain::types::DeviceId;
 
 use crate::traits::DeviceNotifier;
 
 /// WebSocket connection map type alias for readability.
-pub type WsConnectionMap = Arc<Mutex<HashMap<DeviceId, mpsc::Sender<WsEvent>>>>;
+pub type WsConnectionMap =
+    Arc<Mutex<HashMap<(DeviceId, StreamDirection), mpsc::Sender<WsEvent>>>>;
 
 /// Notifies devices to disconnect using the best available transport.
 ///
@@ -43,10 +44,22 @@ impl MultiTransportDeviceNotifier {
 #[async_trait]
 impl DeviceNotifier for MultiTransportDeviceNotifier {
     async fn notify_disconnect(&self, device_id: &DeviceId, addr: Option<SocketAddr>) {
-        // Try WSS first.
-        let ws_ok = send_ws_event(&self.ws_connections, device_id, WsEvent::Disconnect)
+        // Try WSS first on both directions; a global teardown disconnects the
+        // device's playback and microphone control channels.
+        let mut ws_ok = false;
+        for direction in [StreamDirection::PcToPhone, StreamDirection::PhoneToPc] {
+            if send_ws_event(
+                &self.ws_connections,
+                device_id,
+                direction,
+                WsEvent::Disconnect,
+            )
             .await
-            .is_ok();
+            .is_ok()
+            {
+                ws_ok = true;
+            }
+        }
 
         // ADB has an independent loopback control channel. Remote devices do
         // not expose a phone-side HTTPS endpoint, so leave their cleanup to

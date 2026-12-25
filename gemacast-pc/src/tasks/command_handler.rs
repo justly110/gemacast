@@ -145,6 +145,9 @@ impl CommandHandler {
                 .notify_disconnect(&device_id, Some(device.addr))
                 .await;
             let _ = self.audio.unsubscribe(&device_id).await;
+            if let Err(error) = self.microphone.stop(&device_id).await {
+                tracing::warn!("Failed to stop microphone session on broadcast stop: {error}");
+            }
             self.tray.notify_device_lost(device_id, device.addr);
         }
         if let Err(error) = self.microphone.stop_all().await {
@@ -156,7 +159,16 @@ impl CommandHandler {
         tracing::info!("Executing KickDevice command for device: {:?}", device_id);
         let addr = self.registry.get_addr(&device_id);
         self.registry.unregister(&device_id);
-        self.authorizer.revoke(&device_id, None);
+        self.authorizer.revoke(
+            &device_id,
+            gemacast_core::control::types::StreamDirection::PcToPhone,
+            None,
+        );
+        self.authorizer.revoke(
+            &device_id,
+            gemacast_core::control::types::StreamDirection::PhoneToPc,
+            None,
+        );
         self.authorizer.cancel_pending_for_device(&device_id);
         self.device_auth.cancel_pending_for_device(&device_id);
         if let Err(error) = self.trusted_devices.forget(&device_id) {

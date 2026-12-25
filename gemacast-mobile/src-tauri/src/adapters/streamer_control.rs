@@ -4,7 +4,7 @@ use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use gemacast_core::control::types::{ConnectReq, PresenceResponse};
+use gemacast_core::control::types::{ConnectReq, PresenceResponse, StreamDirection};
 use gemacast_core::domain::types::{AudioSource, DeviceId, ProcessInfo, StreamerCapabilities};
 
 use crate::traits::{StreamerControlClient, StreamerControlClientFactory};
@@ -18,7 +18,7 @@ pub struct HttpStreamerControlClient {
 impl HttpStreamerControlClient {
     pub fn new(
         ip: IpAddr,
-        credentials: Arc<Mutex<Option<gemacast_core::control::http_client::ControlCredentials>>>,
+        credentials: gemacast_core::control::http_client::SharedControlCredentials,
         signer: Arc<dyn gemacast_core::control::http_client::DeviceAuthSigner>,
     ) -> Self {
         Self {
@@ -34,7 +34,7 @@ impl HttpStreamerControlClient {
     pub fn with_timeout(
         ip: IpAddr,
         timeout: Duration,
-        credentials: Arc<Mutex<Option<gemacast_core::control::http_client::ControlCredentials>>>,
+        credentials: gemacast_core::control::http_client::SharedControlCredentials,
         signer: Arc<dyn gemacast_core::control::http_client::DeviceAuthSigner>,
     ) -> Self {
         Self {
@@ -57,12 +57,23 @@ impl StreamerControlClient for HttpStreamerControlClient {
             .map_err(|e| e.to_string())
     }
 
-    async fn disconnect(&self, device_id: DeviceId) -> Result<(), String> {
+    async fn disconnect(
+        &self,
+        device_id: DeviceId,
+        direction: StreamDirection,
+    ) -> Result<(), String> {
         self.client
-            .send_disconnect_request(device_id)
+            .send_disconnect_request(device_id, direction)
             .await
             .map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    async fn set_playback_paused(&self, device_id: DeviceId, paused: bool) -> Result<(), String> {
+        self.client
+            .send_playback_pause_request(device_id, paused)
+            .await
+            .map_err(|e| e.to_string())
     }
 
     async fn get_audio_sources(&self) -> Result<(Vec<AudioSource>, StreamerCapabilities), String> {
@@ -108,10 +119,7 @@ impl StreamerControlClient for HttpStreamerControlClient {
 /// Creates [`HttpStreamerControlClient`] instances on demand.
 pub struct HttpStreamerControlClientFactory {
     credentials: Mutex<
-        HashMap<
-            IpAddr,
-            Arc<Mutex<Option<gemacast_core::control::http_client::ControlCredentials>>>,
-        >,
+        HashMap<IpAddr, gemacast_core::control::http_client::SharedControlCredentials>,
     >,
     signer: Arc<dyn gemacast_core::control::http_client::DeviceAuthSigner>,
 }
@@ -127,16 +135,16 @@ impl HttpStreamerControlClientFactory {
     fn credentials(
         &self,
         ip: IpAddr,
-    ) -> Arc<Mutex<Option<gemacast_core::control::http_client::ControlCredentials>>> {
+    ) -> gemacast_core::control::http_client::SharedControlCredentials {
         self.credentials
             .lock()
             .map(|mut credentials| {
                 credentials
                     .entry(ip)
-                    .or_insert_with(|| Arc::new(Mutex::new(None)))
+                    .or_insert_with(|| Arc::new(Mutex::new(HashMap::new())))
                     .clone()
             })
-            .unwrap_or_else(|_| Arc::new(Mutex::new(None)))
+            .unwrap_or_else(|_| Arc::new(Mutex::new(HashMap::new())))
     }
 }
 
@@ -158,7 +166,12 @@ impl StreamerControlClientFactory for HttpStreamerControlClientFactory {
         ))
     }
 
-    fn session_token(&self, ip: IpAddr, device_id: &DeviceId) -> Option<String> {
+    fn session_token(
+        &self,
+        ip: IpAddr,
+        device_id: &DeviceId,
+        direction: StreamDirection,
+    ) -> Option<String> {
         self.credentials
             .lock()
             .ok()
@@ -166,7 +179,7 @@ impl StreamerControlClientFactory for HttpStreamerControlClientFactory {
             .and_then(|credentials| {
                 credentials.lock().ok().and_then(|credentials| {
                     credentials
-                        .as_ref()
+                        .get(&direction)
                         .filter(|credentials| &credentials.device_id == device_id)
                         .map(|credentials| credentials.token.clone())
                 })
@@ -177,6 +190,7 @@ impl StreamerControlClientFactory for HttpStreamerControlClientFactory {
         &self,
         ip: IpAddr,
         device_id: &DeviceId,
+        direction: StreamDirection,
     ) -> Option<gemacast_core::control::http_client::ControlCredentials> {
         self.credentials
             .lock()
@@ -185,7 +199,7 @@ impl StreamerControlClientFactory for HttpStreamerControlClientFactory {
             .and_then(|credentials| {
                 credentials.lock().ok().and_then(|credentials| {
                     credentials
-                        .as_ref()
+                        .get(&direction)
                         .filter(|credentials| &credentials.device_id == device_id)
                         .cloned()
                 })

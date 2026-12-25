@@ -253,6 +253,7 @@ pub mod mocks {
 
         async fn stop_session(&self) {
             self.calls.lock().unwrap().push(SessionCall::StopSession);
+            *self.session_info_value.lock().unwrap() = None;
         }
 
         async fn set_playing(&self, playing: bool) {
@@ -374,6 +375,11 @@ pub mod mocks {
         },
         Disconnect {
             device_id: DeviceId,
+            direction: StreamDirection,
+        },
+        SetPlaybackPaused {
+            device_id: DeviceId,
+            paused: bool,
         },
         GetAudioSources,
         Probe {
@@ -395,6 +401,7 @@ pub mod mocks {
         connect_result: Mutex<Result<(), String>>,
         disconnect_result: Mutex<Result<(), String>>,
         change_bitrate_result: Mutex<Result<(), String>>,
+        playback_pause_result: Mutex<Result<(), String>>,
         probe_failures: Mutex<u32>,
         probe_device_registered: Mutex<Option<bool>>,
         pc_output_volume: Mutex<Option<f32>>,
@@ -408,6 +415,7 @@ pub mod mocks {
                 connect_result: Mutex::new(Ok(())),
                 disconnect_result: Mutex::new(Ok(())),
                 change_bitrate_result: Mutex::new(Ok(())),
+                playback_pause_result: Mutex::new(Ok(())),
                 probe_failures: Mutex::new(0),
                 probe_device_registered: Mutex::new(Some(true)),
                 pc_output_volume: Mutex::new(None),
@@ -459,6 +467,16 @@ pub mod mocks {
             self
         }
 
+        pub fn with_playback_pause_error(self, err: String) -> Self {
+            *self.playback_pause_result.lock().unwrap() = Err(err);
+            self
+        }
+
+        pub fn set_playback_pause_error(&self, err: Option<&str>) {
+            *self.playback_pause_result.lock().unwrap() =
+                err.map(str::to_string).map_or(Ok(()), Err);
+        }
+
         pub fn take_calls(&self) -> Vec<ControlClientCall> {
             self.calls.lock().unwrap().drain(..).collect()
         }
@@ -501,14 +519,31 @@ pub mod mocks {
                 })
         }
 
-        async fn disconnect(&self, device_id: DeviceId) -> Result<(), String> {
+        async fn disconnect(
+            &self,
+            device_id: DeviceId,
+            direction: StreamDirection,
+        ) -> Result<(), String> {
             self.calls
                 .lock()
                 .unwrap()
                 .push(ControlClientCall::Disconnect {
                     device_id: device_id.clone(),
+                    direction,
                 });
             self.disconnect_result.lock().unwrap().clone()
+        }
+
+        async fn set_playback_paused(
+            &self,
+            device_id: DeviceId,
+            paused: bool,
+        ) -> Result<(), String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(ControlClientCall::SetPlaybackPaused { device_id, paused });
+            self.playback_pause_result.lock().unwrap().clone()
         }
 
         async fn get_audio_sources(

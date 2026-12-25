@@ -181,6 +181,10 @@ pub mod mocks {
             device_id: DeviceId,
             bitrate: Option<i32>,
         },
+        SetPlaybackPaused {
+            device_id: DeviceId,
+            paused: bool,
+        },
         Shutdown,
     }
 
@@ -249,6 +253,18 @@ pub mod mocks {
                 .lock()
                 .unwrap()
                 .push(AudioCall::ChangeBitrate { device_id, bitrate });
+            Ok(())
+        }
+
+        async fn set_playback_paused(
+            &self,
+            device_id: DeviceId,
+            paused: bool,
+        ) -> Result<(), String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(AudioCall::SetPlaybackPaused { device_id, paused });
             Ok(())
         }
 

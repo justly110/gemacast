@@ -468,23 +468,45 @@ impl EngineReady {
             self.tray.clone(),
         );
 
+        let microphone: Arc<dyn MicrophoneController> = Arc::new(
+            MicrophoneControllerAdapter::new(
+                self.authorizer.clone(),
+                self.is_broadcasting.clone(),
+            ),
+        );
+
         let failure_registry = self.registry.clone();
         let failure_tray = self.tray.clone();
         let failure_notifier = self.notifier.clone();
         let failure_authorizer = self.authorizer.clone();
+        let failure_audio = self.audio.clone();
+        let failure_microphone = microphone.clone();
         set.spawn(async move {
             while let Some(failure) = session_failure_rx.recv().await {
                 let generation = gemacast_core::control::SessionGeneration(failure.generation);
-                if !failure_authorizer.is_current(&failure.device_id, generation) {
+                if !failure_authorizer.is_current(
+                    &failure.device_id,
+                    gemacast_core::control::types::StreamDirection::PcToPhone,
+                    generation,
+                ) {
                     continue;
                 }
-                if let Some(device) = failure_registry.unregister(&failure.device_id) {
-                    failure_tray.notify_device_lost(failure.device_id.clone(), device.addr);
-                    failure_notifier
-                        .notify_disconnect(&failure.device_id, Some(device.addr))
-                        .await;
-                }
-                failure_authorizer.revoke(&failure.device_id, Some(generation));
+                let _ = control_dispatcher::stop_direction_session(
+                    failure_registry.as_ref(),
+                    failure_tray.as_ref(),
+                    failure_audio.as_ref(),
+                    failure_microphone.as_ref(),
+                    failure_notifier.as_ref(),
+                    &failure_authorizer,
+                    failure.device_id.clone(),
+                    gemacast_core::control::types::StreamDirection::PcToPhone,
+                )
+                .await;
+                failure_authorizer.revoke(
+                    &failure.device_id,
+                    gemacast_core::control::types::StreamDirection::PcToPhone,
+                    Some(generation),
+                );
             }
         });
 
@@ -508,12 +530,6 @@ impl EngineReady {
         let adb_watchdog =
             spawn_adb_port_forwarding_watchdog(self.adb_shutdown_tx.clone());
 
-        let microphone: Arc<dyn MicrophoneController> = Arc::new(
-            MicrophoneControllerAdapter::new(
-                self.authorizer.clone(),
-                self.is_broadcasting.clone(),
-            ),
-        );
         device_watchdog::spawn_device_watchdog(
             &mut set,
             self.registry.clone(),

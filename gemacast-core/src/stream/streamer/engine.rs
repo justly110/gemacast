@@ -55,6 +55,11 @@ pub enum AudioStreamCommand {
         bitrate: Option<i32>,
         reply: tokio::sync::oneshot::Sender<Result<(), String>>,
     },
+    SetPlaybackPaused {
+        device_id: DeviceId,
+        paused: bool,
+        reply: tokio::sync::oneshot::Sender<Result<(), String>>,
+    },
     GetTcpBroadcaster {
         device_id: DeviceId,
         reply: tokio::sync::oneshot::Sender<Option<TcpBroadcastLease>>,
@@ -310,6 +315,34 @@ impl<F: CaptureFactory, N: ErrorNotifier> AudioStreamEngine<F, N> {
                         let _ =
                             reply.send(Err(format!("device {} has no active session", device_id)));
                     }
+                }
+                AudioStreamCommand::SetPlaybackPaused {
+                    device_id,
+                    paused,
+                    reply,
+                } => {
+                    tracing::info!(
+                        "[Engine] SetPlaybackPaused device={:?} paused={}",
+                        device_id,
+                        paused
+                    );
+                    let Some((target_addr, source, _bitrate)) =
+                        self.active_player_sessions.get(&device_id).cloned()
+                    else {
+                        let _ = reply.send(Err(format!(
+                            "device {} has no active playback session",
+                            device_id
+                        )));
+                        continue;
+                    };
+                    let target = target_addr
+                        .map(TargetId::Udp)
+                        .unwrap_or_else(|| TargetId::Tcp(device_id));
+                    let result = self
+                        .pool
+                        .set_paused(&source, target, paused)
+                        .map_err(|error| error.to_string());
+                    let _ = reply.send(result);
                 }
                 AudioStreamCommand::GetTcpBroadcaster { device_id, reply } => {
                     tracing::info!("[Engine] GetTcpBroadcaster for device={:?}", device_id);
@@ -684,6 +717,74 @@ mod tests {
         .await
         .unwrap();
         assert!(inspect_result.await.unwrap().is_none());
+
+        drop(tx);
+        engine_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn set_playback_paused_rejects_missing_session_and_is_idempotent() {
+        let mut engine = AudioStreamEngine::new(MockCaptureFactory, true, MockErrorNotifier);
+        let (tx, rx) = mpsc::channel(10);
+        let engine_task = tokio::spawn(async move {
+            engine.run_command_loop(rx).await.unwrap();
+        });
+        let device_id = DeviceId("pause-engine".into());
+
+        let (reply, result) = tokio::sync::oneshot::channel();
+        tx.send(AudioStreamCommand::SetPlaybackPaused {
+            device_id: device_id.clone(),
+            paused: true,
+            reply,
+        })
+        .await
+        .unwrap();
+        let error = result.await.unwrap().unwrap_err();
+        assert!(error.contains("no active playback session"));
+
+        let (subscribe_reply, subscribe_result) = tokio::sync::oneshot::channel();
+        tx.send(AudioStreamCommand::Subscribe {
+            device_id: device_id.clone(),
+            generation: 1,
+            target_addr: None,
+            source: Some(AudioSource::Desktop),
+            bitrate: None,
+            reply: subscribe_reply,
+        })
+        .await
+        .unwrap();
+        subscribe_result.await.unwrap().unwrap();
+
+        for paused in [true, true, false, false] {
+            let (reply, result) = tokio::sync::oneshot::channel();
+            tx.send(AudioStreamCommand::SetPlaybackPaused {
+                device_id: device_id.clone(),
+                paused,
+                reply,
+            })
+            .await
+            .unwrap();
+            result.await.unwrap().unwrap();
+        }
+
+        let (unsubscribe_reply, unsubscribe_result) = tokio::sync::oneshot::channel();
+        tx.send(AudioStreamCommand::Unsubscribe {
+            device_id: device_id.clone(),
+            reply: unsubscribe_reply,
+        })
+        .await
+        .unwrap();
+        unsubscribe_result.await.unwrap().unwrap();
+
+        let (reply, result) = tokio::sync::oneshot::channel();
+        tx.send(AudioStreamCommand::SetPlaybackPaused {
+            device_id,
+            paused: true,
+            reply,
+        })
+        .await
+        .unwrap();
+        assert!(result.await.unwrap().is_err());
 
         drop(tx);
         engine_task.await.unwrap();

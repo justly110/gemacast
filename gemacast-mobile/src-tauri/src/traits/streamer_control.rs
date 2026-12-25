@@ -1,5 +1,5 @@
 use async_trait::async_trait;
-use gemacast_core::control::types::{ConnectReq, PresenceResponse};
+use gemacast_core::control::types::{ConnectReq, PresenceResponse, StreamDirection};
 use gemacast_core::domain::types::{AudioSource, DeviceId, ProcessInfo, StreamerCapabilities};
 use std::net::IpAddr;
 use std::sync::Arc;
@@ -14,8 +14,16 @@ pub trait StreamerControlClient: Send + Sync {
     /// Send a connect request to the streamer, returning the PC's presence response.
     async fn connect(&self, req: ConnectReq) -> Result<PresenceResponse, String>;
 
-    /// Send a disconnect request to the streamer.
-    async fn disconnect(&self, device_id: DeviceId) -> Result<(), String>;
+    /// Send a disconnect request for one direction to the streamer.
+    async fn disconnect(
+        &self,
+        device_id: DeviceId,
+        direction: StreamDirection,
+    ) -> Result<(), String>;
+
+    /// Pause or resume the PC's audio transmission for an authorized playback session.
+    async fn set_playback_paused(&self, device_id: DeviceId, paused: bool)
+    -> Result<(), String>;
 
     /// Request the list of available audio sources.
     async fn get_audio_sources(&self) -> Result<(Vec<AudioSource>, StreamerCapabilities), String>;
@@ -56,7 +64,12 @@ pub trait StreamerControlClientFactory: Send + Sync {
     }
 
     /// Return the current session token for WebSocket authentication.
-    fn session_token(&self, _ip: IpAddr, _device_id: &DeviceId) -> Option<String> {
+    fn session_token(
+        &self,
+        _ip: IpAddr,
+        _device_id: &DeviceId,
+        _direction: StreamDirection,
+    ) -> Option<String> {
         None
     }
 
@@ -65,6 +78,7 @@ pub trait StreamerControlClientFactory: Send + Sync {
         &self,
         _ip: IpAddr,
         _device_id: &DeviceId,
+        _direction: StreamDirection,
     ) -> Option<gemacast_core::control::http_client::ControlCredentials> {
         None
     }

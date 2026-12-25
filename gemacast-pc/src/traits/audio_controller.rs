@@ -30,6 +30,9 @@ pub trait AudioController: Send + Sync {
     async fn change_bitrate(&self, device_id: DeviceId, bitrate: Option<i32>)
     -> Result<(), String>;
 
+    /// Pause or resume PC-to-phone audio transmission for one playback session.
+    async fn set_playback_paused(&self, device_id: DeviceId, paused: bool) -> Result<(), String>;
+
     /// Shut down the audio engine entirely.
     async fn shutdown(&self) -> Result<(), String>;
 }

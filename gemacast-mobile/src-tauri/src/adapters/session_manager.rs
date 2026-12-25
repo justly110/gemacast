@@ -137,9 +137,7 @@ impl SessionManager for TokioSessionManager {
     }
 
     async fn start_session(&self, params: SessionParams) -> Result<(), String> {
-        // Playback and microphone directions are mutually exclusive.
-        self.stop_microphone_session().await;
-        // Tear down any existing session first
+        // Playback and microphone directions coexist; replace only playback.
         self.stop_session().await;
 
         let (
@@ -317,7 +315,7 @@ impl SessionManager for TokioSessionManager {
         &self,
         params: MicrophoneSessionParams,
     ) -> Result<(), String> {
-        self.stop_session().await;
+        // Replace only a previous microphone session; playback keeps running.
         self.stop_microphone_session().await;
 
         let backend = self.microphone_factory.start(MicrophoneCaptureConfig {

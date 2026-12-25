@@ -118,6 +118,8 @@ export function useTauriEvents() {
           await stopPlayback();
         } else if (cmd === 'RESUME') {
           await startPlayback();
+        } else if (cmd === 'STOP_MICROPHONE') {
+          await tauriBridge.stopMicrophoneToPc().catch(swallow);
         }
       }),
     );

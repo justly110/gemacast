@@ -260,23 +260,35 @@ impl ControlDispatcher {
                     return;
                 }
 
-                // A device owns at most one direction at a time. Tear down and revoke
-                // the old generation before allocating credentials for the new one.
-                if self.microphone.is_active(&device_id)
-                    && let Err(error) = self.microphone.stop(&device_id).await
-                {
-                    let _ = response_tx.send(Err(error));
-                    return;
+                // Each direction is an independent session. Reconnecting the same
+                // direction replaces only its own stream; the other direction stays
+                // connected and keeps its token.
+                match direction {
+                    StreamDirection::PcToPhone => {
+                        if self
+                            .authorizer
+                            .has_session(&device_id, StreamDirection::PcToPhone)
+                            && let Err(error) = self.audio.unsubscribe(&device_id).await
+                        {
+                            let _ = response_tx.send(Err(error));
+                            return;
+                        }
+                        self.authorizer
+                            .revoke(&device_id, StreamDirection::PcToPhone, None);
+                    }
+                    StreamDirection::PhoneToPc => {
+                        if self.microphone.is_active(&device_id)
+                            && let Err(error) = self.microphone.stop(&device_id).await
+                        {
+                            let _ = response_tx.send(Err(error));
+                            return;
+                        }
+                        self.authorizer
+                            .revoke(&device_id, StreamDirection::PhoneToPc, None);
+                    }
                 }
-                if self.registry.get_addr(&device_id).is_some()
-                    && let Err(error) = self.audio.unsubscribe(&device_id).await
-                {
-                    let _ = response_tx.send(Err(error));
-                    return;
-                }
-                self.authorizer.revoke(&device_id, None);
 
-                let pending_session = match self.authorizer.prepare(device_id.clone()) {
+                let pending_session = match self.authorizer.prepare(device_id.clone(), direction) {
                     Ok(session) => session,
                     Err(error) => {
                         let _ = response_tx.send(Err(error));
@@ -306,7 +318,17 @@ impl ControlDispatcher {
                             Ok(())
                         }
                         Err(error) => {
-                            let _ = self.microphone.stop(&device_id).await;
+                            let _ = stop_direction_session(
+                                self.registry.as_ref(),
+                                self.tray.as_ref(),
+                                self.audio.as_ref(),
+                                self.microphone.as_ref(),
+                                self.notifier.as_ref(),
+                                &self.authorizer,
+                                device_id.clone(),
+                                direction,
+                            )
+                            .await;
                             self.tray.notify_fatal_error(error.clone());
                             Err(error)
                         }
@@ -338,16 +360,18 @@ impl ControlDispatcher {
                                 public_key,
                             )
                         {
-                            let _ = unregister_device(
+                            let _ = stop_direction_session(
                                 self.registry.as_ref(),
                                 self.tray.as_ref(),
                                 self.audio.as_ref(),
                                 self.microphone.as_ref(),
                                 self.notifier.as_ref(),
+                                &self.authorizer,
                                 device_id.clone(),
+                                direction,
                             )
                             .await;
-                            self.authorizer.revoke(&device_id, None);
+                            self.authorizer.revoke(&device_id, direction, None);
                             Err(format!("failed to remember the approved device: {error}"))
                         } else {
                             match self.authorizer.commit(pending_session) {
@@ -371,11 +395,18 @@ impl ControlDispatcher {
                                     },
                                 }),
                                 Err(error) => {
-                                    let _ = self.microphone.stop(&device_id).await;
-                                    if !is_reverse {
-                                        let _ = self.audio.unsubscribe(&device_id).await;
-                                    }
-                                    self.authorizer.revoke(&device_id, None);
+                                    let _ = stop_direction_session(
+                                        self.registry.as_ref(),
+                                        self.tray.as_ref(),
+                                        self.audio.as_ref(),
+                                        self.microphone.as_ref(),
+                                        self.notifier.as_ref(),
+                                        &self.authorizer,
+                                        device_id.clone(),
+                                        direction,
+                                    )
+                                    .await;
+                                    self.authorizer.revoke(&device_id, direction, None);
                                     Err(error)
                                 }
                             }
@@ -390,29 +421,61 @@ impl ControlDispatcher {
             }
             ControlCommand::Disconnect {
                 device_id,
+                direction,
                 remote_addr: _,
                 generation,
                 response_tx,
             } => {
-                tracing::info!("ControlCommand::Disconnect from {:?}", device_id);
-                if generation
-                    .is_some_and(|generation| !self.authorizer.is_current(&device_id, generation))
-                {
+                tracing::info!(
+                    "ControlCommand::Disconnect from {:?} direction={:?}",
+                    device_id,
+                    direction
+                );
+                if generation.is_some_and(|generation| {
+                    !self
+                        .authorizer
+                        .is_current(&device_id, direction, generation)
+                }) {
                     let _ = response_tx.send(Ok(()));
                     return;
                 }
-                let result = unregister_device(
+                let result = stop_direction_session(
                     self.registry.as_ref(),
                     self.tray.as_ref(),
                     self.audio.as_ref(),
                     self.microphone.as_ref(),
                     self.notifier.as_ref(),
+                    &self.authorizer,
                     device_id.clone(),
+                    direction,
                 )
                 .await;
                 if result.is_ok() {
-                    self.authorizer.revoke(&device_id, generation);
+                    self.authorizer.revoke(&device_id, direction, generation);
                 }
+                let _ = response_tx.send(result);
+            }
+            ControlCommand::SetPlaybackPaused {
+                device_id,
+                paused,
+                generation,
+                response_tx,
+            } => {
+                tracing::info!(
+                    "ControlCommand::SetPlaybackPaused device={:?} paused={}",
+                    device_id,
+                    paused
+                );
+                if !self.authorizer.is_current(
+                    &device_id,
+                    StreamDirection::PcToPhone,
+                    generation,
+                ) {
+                    let _ = response_tx
+                        .send(Err("no active PC-to-phone playback session".into()));
+                    return;
+                }
+                let result = self.audio.set_playback_paused(device_id, paused).await;
                 let _ = response_tx.send(result);
             }
             ControlCommand::GetSources { response_tx } => {
@@ -575,25 +638,44 @@ fn register_device_presence(
     }
 }
 
-pub async fn unregister_device(
+/// Stop one direction's session and drop the shared device presence only when
+/// the other direction is no longer running.
+#[allow(clippy::too_many_arguments)]
+pub async fn stop_direction_session(
     registry: &dyn DeviceRegistry,
     tray: &dyn TrayNotifier,
     audio: &dyn AudioController,
     microphone: &dyn MicrophoneController,
     notifier: &dyn DeviceNotifier,
+    authorizer: &SessionAuthorizer,
     device_id: DeviceId,
+    direction: StreamDirection,
 ) -> Result<(), String> {
-    tracing::debug!("Unregistering device: {:?}", device_id);
+    tracing::debug!(
+        "Stopping {:?} session for device {:?}",
+        direction,
+        device_id
+    );
 
-    if let Some(removed) = registry.unregister(&device_id) {
+    let stop_result = match direction {
+        StreamDirection::PcToPhone => audio.unsubscribe(&device_id).await,
+        StreamDirection::PhoneToPc => microphone.stop(&device_id).await,
+    };
+    let other = match direction {
+        StreamDirection::PcToPhone => StreamDirection::PhoneToPc,
+        StreamDirection::PhoneToPc => StreamDirection::PcToPhone,
+    };
+    let other_active = authorizer.has_session(&device_id, other)
+        || (other == StreamDirection::PhoneToPc && microphone.is_active(&device_id));
+    if !other_active
+        && let Some(removed) = registry.unregister(&device_id)
+    {
         tray.notify_device_lost(device_id.clone(), removed.addr);
         notifier
             .notify_disconnect(&device_id, Some(removed.addr))
             .await;
     }
-    let audio_result = audio.unsubscribe(&device_id).await;
-    let mic_result = microphone.stop(&device_id).await;
-    audio_result.and(mic_result)
+    stop_result
 }
 
 fn read_pc_output_volume() -> Option<f32> {
@@ -796,14 +878,17 @@ mod tests {
         let tray = MockTrayNotifier::new();
         let audio = MockAudioController::new();
         let notifier = MockDeviceNotifier::new();
+        let authorizer = SessionAuthorizer::default();
 
-        let _ = unregister_device(
+        let _ = stop_direction_session(
             &registry,
             &tray,
             &audio,
             &MockMicrophoneController::new(),
             &notifier,
+            &authorizer,
             DeviceId("phone-1".into()),
+            StreamDirection::PcToPhone,
         )
         .await;
 
@@ -828,14 +913,17 @@ mod tests {
         let tray = MockTrayNotifier::new();
         let audio = MockAudioController::new();
         let notifier = MockDeviceNotifier::new();
+        let authorizer = SessionAuthorizer::default();
 
-        let _ = unregister_device(
+        let _ = stop_direction_session(
             &registry,
             &tray,
             &audio,
             &MockMicrophoneController::new(),
             &notifier,
+            &authorizer,
             DeviceId("ghost".into()),
+            StreamDirection::PcToPhone,
         )
         .await;
 
@@ -918,8 +1006,12 @@ mod tests {
             Some(request_id.as_str())
         );
         assert!(registry.contains("phone-1"));
-        assert!(authorizer.authenticate(&device_id, &token).is_some());
-        assert!(authorizer.is_current(&device_id, generation));
+        assert!(
+            authorizer
+                .authenticate(&device_id, StreamDirection::PcToPhone, &token)
+                .is_some()
+        );
+        assert!(authorizer.is_current(&device_id, StreamDirection::PcToPhone, generation));
         assert!(trusted_devices.is_trusted(&device_id, &public_key));
         assert_eq!(authorizer.pending_status(&request_id, &device_id), None);
         assert!(matches!(
@@ -1453,7 +1545,9 @@ mod tests {
             .trust(device_id.clone(), "Phone".into(), "public-key".into())
             .unwrap();
         let authorizer = SessionAuthorizer::default();
-        let (_, generation) = authorizer.issue(device_id.clone()).unwrap();
+        let (_, generation) = authorizer
+            .issue(device_id.clone(), StreamDirection::PcToPhone)
+            .unwrap();
         let dispatcher = ControlDispatcher {
             registry,
             tray: Arc::new(MockTrayNotifier::new()),
@@ -1473,6 +1567,7 @@ mod tests {
         dispatcher
             .handle_http_command(ControlCommand::Disconnect {
                 device_id: device_id.clone(),
+                direction: StreamDirection::PcToPhone,
                 remote_addr: make_addr("192.168.1.5:23559"),
                 generation: Some(generation),
                 response_tx,
@@ -1589,11 +1684,12 @@ mod tests {
         assert!(!mic.is_active(&device_id));
         assert!(mic.take_calls().is_empty());
         assert!(audio.take_calls().is_empty());
-        assert!(!authorizer.has_session(&device_id));
+        assert!(!authorizer.has_session(&device_id, StreamDirection::PhoneToPc));
+        assert!(!authorizer.has_session(&device_id, StreamDirection::PcToPhone));
     }
 
     #[tokio::test]
-    async fn direction_switch_revokes_old_session_and_keeps_one_direction() {
+    async fn both_directions_coexist_and_disconnect_only_stops_its_own_direction() {
         use gemacast_core::domain::types::ConnectionMode;
 
         let registry = Arc::new(MockDeviceRegistry::new());
@@ -1622,6 +1718,7 @@ mod tests {
             .await;
         let speaker = rx.await.unwrap().unwrap();
         let speaker_token = speaker.session_token.clone().unwrap();
+        let speaker_generation = speaker.session_generation.unwrap();
         assert!(!mic.is_active(&device_id));
         assert!(matches!(
             audio.take_calls().as_slice(),
@@ -1642,23 +1739,126 @@ mod tests {
             .await;
         let mic_presence = rx.await.unwrap().unwrap();
         let mic_token = mic_presence.session_token.clone().unwrap();
+        let mic_generation = mic_presence.session_generation.unwrap();
         assert_ne!(mic_token, speaker_token);
         assert!(
             authorizer
-                .authenticate(&device_id, &speaker_token)
-                .is_none()
+                .authenticate(&device_id, StreamDirection::PcToPhone, &speaker_token)
+                .is_some()
         );
-        assert!(authorizer.authenticate(&device_id, &mic_token).is_some());
+        assert!(
+            authorizer
+                .authenticate(&device_id, StreamDirection::PhoneToPc, &mic_token)
+                .is_some()
+        );
         assert!(mic.is_active(&device_id));
         assert!(matches!(
             mic.take_calls().as_slice(),
             [MicrophoneCall::Start { device_id: started, mode: ConnectionMode::Adb, .. }] if started == &device_id
         ));
+        assert!(audio.take_calls().is_empty());
+        assert!(registry.contains("phone-switch"));
+        assert!(matches!(
+            authorizer.authenticate_token(&speaker_token).map(|s| s.direction),
+            Some(StreamDirection::PcToPhone)
+        ));
+        assert!(matches!(
+            authorizer.authenticate_token(&mic_token).map(|s| s.direction),
+            Some(StreamDirection::PhoneToPc)
+        ));
+
+        // Disconnecting the microphone direction leaves the playback session and
+        // its shared presence untouched.
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        dispatcher
+            .handle_http_command(ControlCommand::Disconnect {
+                device_id: device_id.clone(),
+                direction: StreamDirection::PhoneToPc,
+                remote_addr: make_addr("192.168.1.50:23559"),
+                generation: Some(mic_generation),
+                response_tx: tx,
+            })
+            .await;
+        rx.await.unwrap().unwrap();
+        assert!(!mic.is_active(&device_id));
+        assert!(
+            authorizer
+                .authenticate(&device_id, StreamDirection::PhoneToPc, &mic_token)
+                .is_none()
+        );
+        assert!(
+            authorizer
+                .authenticate(&device_id, StreamDirection::PcToPhone, &speaker_token)
+                .is_some()
+        );
+        assert!(authorizer.is_current(
+            &device_id,
+            StreamDirection::PcToPhone,
+            speaker_generation
+        ));
+        assert!(registry.contains("phone-switch"));
+
+        // Reconnecting the microphone direction keeps the playback token valid.
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        dispatcher
+            .handle_http_command(direction_connect(
+                &device_id,
+                StreamDirection::PhoneToPc,
+                ConnectionMode::Adb,
+                true,
+                None,
+                tx,
+            ))
+            .await;
+        let reconnected_mic = rx.await.unwrap().unwrap();
+        let reconnected_mic_token = reconnected_mic.session_token.clone().unwrap();
+        let reconnected_mic_generation = reconnected_mic.session_generation.unwrap();
+        assert!(mic.is_active(&device_id));
+        assert!(
+            authorizer
+                .authenticate(&device_id, StreamDirection::PcToPhone, &speaker_token)
+                .is_some()
+        );
+
+        // Disconnecting playback leaves the reverse microphone session active.
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        dispatcher
+            .handle_http_command(ControlCommand::Disconnect {
+                device_id: device_id.clone(),
+                direction: StreamDirection::PcToPhone,
+                remote_addr: make_addr("192.168.1.50:23559"),
+                generation: Some(speaker_generation),
+                response_tx: tx,
+            })
+            .await;
+        rx.await.unwrap().unwrap();
+        assert!(
+            authorizer
+                .authenticate(&device_id, StreamDirection::PcToPhone, &speaker_token)
+                .is_none()
+        );
         assert!(matches!(
             audio.take_calls().as_slice(),
             [AudioCall::Unsubscribe { .. }]
         ));
+        assert!(mic.is_active(&device_id));
+        assert!(
+            authorizer
+                .authenticate(
+                    &device_id,
+                    StreamDirection::PhoneToPc,
+                    &reconnected_mic_token
+                )
+                .is_some()
+        );
+        assert!(authorizer.is_current(
+            &device_id,
+            StreamDirection::PhoneToPc,
+            reconnected_mic_generation
+        ));
+        assert!(registry.contains("phone-switch"));
 
+        // Reconnecting playback only replaces its own direction.
         let (tx, rx) = tokio::sync::oneshot::channel();
         dispatcher
             .handle_http_command(direction_connect(
@@ -1671,22 +1871,29 @@ mod tests {
             ))
             .await;
         let back_to_speaker = rx.await.unwrap().unwrap();
-        assert!(authorizer.authenticate(&device_id, &mic_token).is_none());
-        assert!(!mic.is_active(&device_id));
-        assert!(matches!(
-            mic.take_calls().as_slice(),
-            [MicrophoneCall::Stop { device_id: stopped }] if stopped == &device_id
-        ));
+        assert!(mic.is_active(&device_id));
         assert!(
-            audio
-                .take_calls()
-                .iter()
-                .any(|call| matches!(call, AudioCall::Subscribe { .. }))
+            authorizer
+                .authenticate(
+                    &device_id,
+                    StreamDirection::PhoneToPc,
+                    &reconnected_mic_token
+                )
+                .is_some()
         );
-        assert_ne!(
-            back_to_speaker.session_token.as_deref(),
-            Some(mic_token.as_str())
+        assert!(
+            authorizer
+                .authenticate(
+                    &device_id,
+                    StreamDirection::PcToPhone,
+                    back_to_speaker.session_token.as_deref().unwrap()
+                )
+                .is_some()
         );
+        assert!(audio
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, AudioCall::Subscribe { .. })));
     }
 
     #[tokio::test]
@@ -1723,6 +1930,7 @@ mod tests {
         dispatcher
             .handle_http_command(ControlCommand::Disconnect {
                 device_id: device_id.clone(),
+                direction: StreamDirection::PhoneToPc,
                 remote_addr: make_addr("192.168.1.50:23559"),
                 generation: Some(generation),
                 response_tx: tx,
@@ -1730,7 +1938,11 @@ mod tests {
             .await;
         rx.await.unwrap().unwrap();
         assert!(!mic.is_active(&device_id));
-        assert!(authorizer.authenticate(&device_id, &token).is_none());
+        assert!(
+            authorizer
+                .authenticate(&device_id, StreamDirection::PhoneToPc, &token)
+                .is_none()
+        );
 
         let failing_mic = Arc::new(MockMicrophoneController::new().with_start_error(
             "VB-CABLE endpoint 'CABLE Input' not found. Install https://vb-audio.com/Cable/",
@@ -1761,6 +1973,63 @@ mod tests {
             call,
             TrayCall::FatalError(message) if message.contains("vb-audio.com")
         )));
+    }
+
+    #[tokio::test]
+    async fn playback_pause_requires_a_current_playback_session_and_forwards() {
+        let audio = Arc::new(MockAudioController::new());
+        let authorizer = SessionAuthorizer::default();
+        let dispatcher = direction_test_dispatcher(
+            Arc::new(MockDeviceRegistry::new()),
+            Arc::new(MockTrayNotifier::new()),
+            audio.clone(),
+            Arc::new(MockMicrophoneController::new()),
+            authorizer.clone(),
+        );
+        let device_id = DeviceId("phone-pause".into());
+
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        dispatcher
+            .handle_http_command(ControlCommand::SetPlaybackPaused {
+                device_id: device_id.clone(),
+                paused: true,
+                generation: gemacast_core::control::SessionGeneration(1),
+                response_tx: tx,
+            })
+            .await;
+        assert!(rx.await.unwrap().is_err());
+        assert!(audio.take_calls().is_empty());
+
+        let (_, generation) = authorizer
+            .issue(device_id.clone(), StreamDirection::PcToPhone)
+            .unwrap();
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        dispatcher
+            .handle_http_command(ControlCommand::SetPlaybackPaused {
+                device_id: device_id.clone(),
+                paused: true,
+                generation,
+                response_tx: tx,
+            })
+            .await;
+        rx.await.unwrap().unwrap();
+        assert!(matches!(
+            audio.take_calls().as_slice(),
+            [AudioCall::SetPlaybackPaused { device_id: paused_device, paused: true }]
+                if paused_device == &device_id
+        ));
+
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        dispatcher
+            .handle_http_command(ControlCommand::SetPlaybackPaused {
+                device_id: device_id.clone(),
+                paused: false,
+                generation: gemacast_core::control::SessionGeneration(generation.0 + 1),
+                response_tx: tx,
+            })
+            .await;
+        assert!(rx.await.unwrap().is_err());
+        assert!(audio.take_calls().is_empty());
     }
 
     mod probe_registration_status {

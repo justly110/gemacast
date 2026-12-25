@@ -56,6 +56,10 @@ pub fn run() {
                 platform: platform.clone(),
                 is_streaming: is_streaming.clone(),
                 is_microphone_active: Arc::new(AtomicBool::new(false)),
+                playback_state: std::sync::Mutex::new(
+                    traits::PlaybackState::Stopped,
+                ),
+                auto_paused_playback: std::sync::Mutex::new(None),
                 cached_link_pair: std::sync::Mutex::new(None),
                 recovery_task: std::sync::Mutex::new(None),
                 volume_mix: Arc::new(std::sync::Mutex::new(

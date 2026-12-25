@@ -171,7 +171,6 @@ let isDisconnecting = false;
 export async function disconnect(
   forgetStreamer: boolean = true,
 ): Promise<Result<true, GemaCastError>> {
-  tauriBridge.stopMicrophoneToPc().catch(swallow);
   const state = store.getState();
 
   if (state.status === Status.Listening || state.status === Status.Idle || isDisconnecting) {

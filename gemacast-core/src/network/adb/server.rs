@@ -1,4 +1,5 @@
 use crate::control::messages::ControlMessage;
+use crate::control::types::StreamDirection;
 use crate::control::{SessionAuthorizer, SessionGeneration};
 use crate::domain::types::DeviceId;
 use crate::network::Ports;
@@ -112,8 +113,15 @@ fn authorize_adb_audio_handshake(
     handshake: &AdbAudioHandshake,
 ) -> bool {
     authorizer
-        .authenticate(&handshake.device_id, &handshake.session_token)
-        .is_some_and(|session| session.generation == handshake.generation)
+        .authenticate(
+            &handshake.device_id,
+            StreamDirection::PcToPhone,
+            &handshake.session_token,
+        )
+        .is_some_and(|session| {
+            session.generation == handshake.generation
+                && session.direction == StreamDirection::PcToPhone
+        })
 }
 
 pub trait PresenceProvider: Send + Sync + 'static {
@@ -533,7 +541,9 @@ mod tests {
     fn authenticated_handshake_round_trips_and_requires_current_credentials() {
         let authorizer = SessionAuthorizer::default();
         let device_id = DeviceId("phone-1".into());
-        let (token, generation) = authorizer.issue(device_id.clone()).unwrap();
+        let (token, generation) = authorizer
+            .issue(device_id.clone(), StreamDirection::PcToPhone)
+            .unwrap();
         let encoded = encode_adb_audio_handshake(&device_id, &token, generation).unwrap();
         let handshake = parse_adb_audio_handshake(&encoded).unwrap();
 

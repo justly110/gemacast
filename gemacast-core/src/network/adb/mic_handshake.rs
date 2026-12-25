@@ -225,9 +225,20 @@ pub fn authorize_adb_mic_handshake(
         return false;
     }
     authorizer
-        .authenticate(&handshake.device_id, &handshake.session_token)
-        .is_some_and(|session| session.generation == handshake.generation)
-        && authorizer.is_current(&handshake.device_id, handshake.generation)
+        .authenticate(
+            &handshake.device_id,
+            StreamDirection::PhoneToPc,
+            &handshake.session_token,
+        )
+        .is_some_and(|session| {
+            session.generation == handshake.generation
+                && session.direction == StreamDirection::PhoneToPc
+        })
+        && authorizer.is_current(
+            &handshake.device_id,
+            StreamDirection::PhoneToPc,
+            handshake.generation,
+        )
 }
 
 #[cfg(test)]
@@ -239,7 +250,7 @@ mod tests {
     fn make_handshake(direction: StreamDirection) -> (SessionAuthorizer, DeviceId, AdbMicHandshake) {
         let authorizer = SessionAuthorizer::default();
         let device_id = DeviceId("phone-abc".to_string());
-        let (token, generation) = authorizer.issue(device_id.clone()).unwrap();
+        let (token, generation) = authorizer.issue(device_id.clone(), direction).unwrap();
         let handshake = AdbMicHandshake {
             device_id: device_id.clone(),
             session_token: token,
@@ -282,7 +293,11 @@ mod tests {
         wrong_gen.generation = SessionGeneration(handshake.generation.0 + 1);
         assert!(!authorize_adb_mic_handshake(&authorizer, &wrong_gen));
 
-        assert!(authorizer.revoke(&device_id, Some(handshake.generation)));
+        assert!(authorizer.revoke(
+            &device_id,
+            StreamDirection::PhoneToPc,
+            Some(handshake.generation)
+        ));
         assert!(!authorize_adb_mic_handshake(&authorizer, &handshake));
     }
 

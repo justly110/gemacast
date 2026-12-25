@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::Arc;
 use tokio::net::UdpSocket;
-use tokio::sync::{broadcast, mpsc, oneshot};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 use super::encode::encode_frame;
 use crate::audio::{
@@ -43,6 +43,7 @@ struct PerTargetEncoder {
     generation: u64,
     shutdown_tx: oneshot::Sender<()>,
     join_handle: tokio::task::JoinHandle<()>,
+    pause_tx: watch::Sender<bool>,
 }
 
 /// Tracks a TCP/ADB encoder that publishes to the broadcast channel
@@ -53,6 +54,7 @@ struct TcpEncoder {
     shutdown_tx: oneshot::Sender<()>,
     join_handle: tokio::task::JoinHandle<()>,
     audio_broadcast_tx: broadcast::Sender<Arc<Vec<u8>>>,
+    pause_tx: watch::Sender<bool>,
 }
 
 pub struct AudioCaptureInstance {
@@ -131,6 +133,7 @@ impl AudioCaptureInstance {
 
         let pcm_rx = self.pcm_broadcast_tx.subscribe();
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
+        let (pause_tx, pause_rx) = watch::channel(false);
         let failure_tx = self.failure_tx.clone();
         let source = self.source.clone();
         let generation = self.generation;
@@ -138,8 +141,15 @@ impl AudioCaptureInstance {
         let encoder_generation = self.next_encoder_generation;
 
         let join_handle = tokio::spawn(async move {
-            if let Err(error) =
-                run_per_target_encode_loop(pcm_rx, target_addr, encoder, bitrate, shutdown_rx).await
+            if let Err(error) = run_per_target_encode_loop(
+                pcm_rx,
+                target_addr,
+                encoder,
+                bitrate,
+                shutdown_rx,
+                pause_rx,
+            )
+            .await
             {
                 tracing::error!("[PerTargetEncoder] {:?} failed: {}", target_addr, error);
                 let _ = failure_tx.send(StreamFailure::UdpEncoder {
@@ -159,6 +169,7 @@ impl AudioCaptureInstance {
                 generation: encoder_generation,
                 shutdown_tx,
                 join_handle,
+                pause_tx,
             },
         );
 
@@ -190,6 +201,7 @@ impl AudioCaptureInstance {
         let audio_broadcast_tx = reusable_channel.unwrap_or_else(|| broadcast::channel(4000).0);
         let tcp_broadcast_tx = audio_broadcast_tx.clone();
         let (shutdown_tx, shutdown_rx) = oneshot::channel();
+        let (pause_tx, pause_rx) = watch::channel(false);
         let failure_tx = self.failure_tx.clone();
         let source = self.source.clone();
         let generation = self.generation;
@@ -198,8 +210,15 @@ impl AudioCaptureInstance {
         let failure_device_id = device_id.clone();
 
         let join_handle = tokio::spawn(async move {
-            if let Err(error) =
-                run_tcp_encode_loop(pcm_rx, encoder, bitrate, tcp_broadcast_tx, shutdown_rx).await
+            if let Err(error) = run_tcp_encode_loop(
+                pcm_rx,
+                encoder,
+                bitrate,
+                tcp_broadcast_tx,
+                shutdown_rx,
+                pause_rx,
+            )
+            .await
             {
                 tracing::error!("[TcpEncoder] failed: {}", error);
                 let _ = failure_tx.send(StreamFailure::TcpEncoder {
@@ -220,6 +239,7 @@ impl AudioCaptureInstance {
                 shutdown_tx,
                 join_handle,
                 audio_broadcast_tx: audio_broadcast_tx.clone(),
+                pause_tx,
             },
         );
 
@@ -249,6 +269,32 @@ impl AudioCaptureInstance {
         self.tcp_encoders
             .get(device_id)
             .map(|encoder| encoder.audio_broadcast_tx.clone())
+    }
+
+    /// Pause or resume one target's encoder without dropping its subscription,
+    /// encoder state, or TCP broadcast channel.
+    fn set_target_paused(&self, target: &TargetId, paused: bool) -> Result<(), GemaCastError> {
+        let pause_tx = match target {
+            TargetId::Udp(addr) => self
+                .per_target_encoders
+                .get(addr)
+                .map(|encoder| &encoder.pause_tx),
+            TargetId::Tcp(device_id) => self
+                .tcp_encoders
+                .get(device_id)
+                .map(|encoder| &encoder.pause_tx),
+        }
+        .ok_or(AudioError::SourceNotSubscribed)?;
+
+        pause_tx.send_if_modified(|current| {
+            if *current == paused {
+                false
+            } else {
+                *current = paused;
+                true
+            }
+        });
+        Ok(())
     }
 
     /// The capture loop: reads raw PCM from the audio backend and broadcasts
@@ -436,6 +482,7 @@ async fn run_per_target_encode_loop(
     mut encoder: Option<opus::Encoder>,
     bitrate: AudioBitrate,
     mut shutdown_rx: oneshot::Receiver<()>,
+    mut pause_rx: watch::Receiver<bool>,
 ) -> Result<(), GemaCastError> {
     let addr = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0);
 
@@ -492,6 +539,10 @@ async fn run_per_target_encode_loop(
                     Err(broadcast::error::RecvError::Closed) => break,
                 };
 
+                if *pause_rx.borrow() {
+                    continue;
+                }
+
                 encode_frame(
                     &frame,
                     encoder.as_mut(),
@@ -522,6 +573,11 @@ async fn run_per_target_encode_loop(
                     let _ = audio_socket.try_send_to(&ping_buf[..n], src);
                 }
             }
+            result = pause_rx.changed() => {
+                if result.is_err() {
+                    break;
+                }
+            }
             _ = &mut shutdown_rx => break,
         }
     }
@@ -537,6 +593,7 @@ async fn run_tcp_encode_loop(
     bitrate: AudioBitrate,
     tcp_broadcast_tx: broadcast::Sender<Arc<Vec<u8>>>,
     mut shutdown_rx: oneshot::Receiver<()>,
+    mut pause_rx: watch::Receiver<bool>,
 ) -> Result<(), GemaCastError> {
     let mut seq_num: u64 = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -558,6 +615,10 @@ async fn run_tcp_encode_loop(
                     Err(broadcast::error::RecvError::Closed) => break,
                 };
 
+                if *pause_rx.borrow() {
+                    continue;
+                }
+
                 encode_frame(
                     &frame,
                     encoder.as_mut(),
@@ -571,6 +632,11 @@ async fn run_tcp_encode_loop(
                 let _ = tcp_broadcast_tx.send(shared);
 
                 seq_num = seq_num.wrapping_add(1);
+            }
+            result = pause_rx.changed() => {
+                if result.is_err() {
+                    break;
+                }
             }
             _ = &mut shutdown_rx => break,
         }
@@ -714,6 +780,22 @@ impl<F: CaptureFactory> CapturePool<F> {
             }
         }
         Ok(())
+    }
+
+    /// Pause or resume the encoder feeding one subscribed target.
+    ///
+    /// Repeated calls with the current state are successful no-ops.
+    pub fn set_paused(
+        &mut self,
+        source: &AudioSource,
+        target: TargetId,
+        paused: bool,
+    ) -> Result<(), GemaCastError> {
+        let instance = self
+            .instances
+            .get(source)
+            .ok_or(AudioError::SourceNotSubscribed)?;
+        instance.set_target_paused(&target, paused)
     }
 
     pub async fn change_source(
@@ -1062,6 +1144,188 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn tcp_encoder_pause_stops_output_and_resume_emits_new_frames() {
+        let ring_buffer = HeapRb::<f32>::new(48000 * 2);
+        let (mut producer, consumer) = ring_buffer.split();
+        let notify = Arc::new(Notify::new());
+        let (_err_tx, err_rx) = mpsc::channel(1);
+
+        let capture_handle = CaptureHandle {
+            backend: MockBackend,
+            consumer,
+            notify: notify.clone(),
+            stream_error_rx: err_rx,
+            counters: Arc::new(CaptureCounters::default()),
+        };
+
+        let (failure_tx, _failure_rx) = mpsc::unbounded_channel();
+        let mut instance =
+            AudioCaptureInstance::new(capture_handle, AudioSource::Desktop, 1, failure_tx)
+                .expect("Failed to create AudioCaptureInstance");
+        let device_id = DeviceId("paused-device".into());
+        let audio_broadcast_tx = instance
+            .spawn_tcp_encoder_with_channel(device_id.clone(), Some(128000), None)
+            .await
+            .unwrap();
+        let mut encoded_rx = audio_broadcast_tx.subscribe();
+        let frame = vec![0.5f32; crate::audio::OPUS_FRAME_SAMPLES];
+
+        producer.push_slice(&frame);
+        notify.notify_one();
+        let first = tokio::time::timeout(
+            std::time::Duration::from_millis(800),
+            encoded_rx.recv(),
+        )
+        .await
+        .expect("frame A must produce a TCP packet")
+        .unwrap();
+        assert!(first.len() > 9);
+
+        instance
+            .set_target_paused(&TargetId::Tcp(device_id.clone()), true)
+            .unwrap();
+        while encoded_rx.try_recv().is_ok() {}
+
+        for _ in 0..2 {
+            producer.push_slice(&frame);
+            notify.notify_one();
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+        assert!(
+            encoded_rx.try_recv().is_err(),
+            "paused TCP encoder must not emit frames B/C"
+        );
+        assert!(
+            instance.tcp_encoders.contains_key(&device_id),
+            "pausing must keep the TCP encoder session and lease"
+        );
+        assert!(instance.tcp_broadcaster(&device_id).is_some());
+
+        // Repeated states are successful no-ops.
+        instance
+            .set_target_paused(&TargetId::Tcp(device_id.clone()), true)
+            .unwrap();
+        instance
+            .set_target_paused(&TargetId::Tcp(device_id.clone()), false)
+            .unwrap();
+        instance
+            .set_target_paused(&TargetId::Tcp(device_id.clone()), false)
+            .unwrap();
+
+        producer.push_slice(&frame);
+        notify.notify_one();
+        let resumed = tokio::time::timeout(
+            std::time::Duration::from_millis(800),
+            encoded_rx.recv(),
+        )
+        .await
+        .expect("frame D must resume TCP output")
+        .unwrap();
+        assert!(resumed.len() > 9);
+
+        instance.remove_tcp_encoder(&device_id).await;
+        if let Some(stop_tx) = instance.capture_shutdown_tx.take() {
+            stop_tx.send(()).unwrap();
+            instance
+                .capture_join_handle
+                .await
+                .expect("Capture loop panicked");
+        }
+    }
+
+    #[tokio::test]
+    async fn udp_encoder_pause_stops_packets_and_resume_sends_new_frames() {
+        let ring_buffer = HeapRb::<f32>::new(48000 * 2);
+        let (mut producer, consumer) = ring_buffer.split();
+        let notify = Arc::new(Notify::new());
+        let (_err_tx, err_rx) = mpsc::channel(1);
+
+        let capture_handle = CaptureHandle {
+            backend: MockBackend,
+            consumer,
+            notify: notify.clone(),
+            stream_error_rx: err_rx,
+            counters: Arc::new(CaptureCounters::default()),
+        };
+
+        let (failure_tx, _failure_rx) = mpsc::unbounded_channel();
+        let mut instance =
+            AudioCaptureInstance::new(capture_handle, AudioSource::Desktop, 1, failure_tx)
+                .expect("Failed to create AudioCaptureInstance");
+        let player_socket = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let target_addr = player_socket.local_addr().unwrap();
+        instance
+            .spawn_target_encoder(target_addr, Some(128000))
+            .await
+            .unwrap();
+
+        let frame = vec![0.5f32; crate::audio::OPUS_FRAME_SAMPLES];
+        let mut buf = vec![0u8; 1500];
+
+        producer.push_slice(&frame);
+        notify.notify_one();
+        let (len, _) = tokio::time::timeout(
+            std::time::Duration::from_millis(800),
+            player_socket.recv_from(&mut buf),
+        )
+        .await
+        .expect("frame A must produce a UDP packet")
+        .unwrap();
+        assert!(len > 9);
+
+        instance
+            .set_target_paused(&TargetId::Udp(target_addr), true)
+            .unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        while player_socket.try_recv(&mut buf).is_ok() {}
+
+        for _ in 0..2 {
+            producer.push_slice(&frame);
+            notify.notify_one();
+        }
+        assert!(
+            tokio::time::timeout(
+                std::time::Duration::from_millis(120),
+                player_socket.recv_from(&mut buf),
+            )
+            .await
+            .is_err(),
+            "paused UDP encoder must not send frames B/C"
+        );
+        assert!(instance.per_target_encoders.contains_key(&target_addr));
+
+        instance
+            .set_target_paused(&TargetId::Udp(target_addr), true)
+            .unwrap();
+        instance
+            .set_target_paused(&TargetId::Udp(target_addr), false)
+            .unwrap();
+        instance
+            .set_target_paused(&TargetId::Udp(target_addr), false)
+            .unwrap();
+
+        producer.push_slice(&frame);
+        notify.notify_one();
+        let (len, _) = tokio::time::timeout(
+            std::time::Duration::from_millis(800),
+            player_socket.recv_from(&mut buf),
+        )
+        .await
+        .expect("frame D must resume UDP output")
+        .unwrap();
+        assert!(len > 9);
+
+        instance.remove_target_encoder(&target_addr).await;
+        if let Some(stop_tx) = instance.capture_shutdown_tx.take() {
+            stop_tx.send(()).unwrap();
+            instance
+                .capture_join_handle
+                .await
+                .expect("Capture loop panicked");
+        }
+    }
+
+    #[tokio::test]
     async fn udp_encoder_should_reflect_an_echo_ping_back_to_its_source() {
         let ring_buffer = HeapRb::<f32>::new(48000 * 2);
         let (mut producer, consumer) = ring_buffer.split();
@@ -1295,6 +1559,46 @@ mod tests {
         pool.unsubscribe(&AudioSource::Desktop, target)
             .await
             .unwrap();
+    }
+
+    #[tokio::test]
+    async fn pool_set_paused_reports_missing_targets_and_is_idempotent() {
+        let mut pool = CapturePool::new(MockCaptureFactory, true);
+        let device_id = DeviceId("pause-pool".into());
+        let target = TargetId::Tcp(device_id.clone());
+
+        assert!(
+            pool.set_paused(&AudioSource::Desktop, target.clone(), true)
+                .is_err()
+        );
+
+        pool.subscribe(AudioSource::Desktop, target.clone(), Some(128000))
+            .await
+            .unwrap();
+        assert!(
+            pool.set_paused(&AudioSource::Desktop, target.clone(), true)
+                .is_ok()
+        );
+        assert!(
+            pool.set_paused(&AudioSource::Desktop, target.clone(), true)
+                .is_ok()
+        );
+        assert!(
+            pool.set_paused(&AudioSource::Desktop, target.clone(), false)
+                .is_ok()
+        );
+        assert!(
+            pool.set_paused(&AudioSource::Desktop, target.clone(), false)
+                .is_ok()
+        );
+
+        pool.unsubscribe(&AudioSource::Desktop, target.clone())
+            .await
+            .unwrap();
+        assert!(
+            pool.set_paused(&AudioSource::Desktop, target, false)
+                .is_err()
+        );
     }
 
     #[tokio::test]

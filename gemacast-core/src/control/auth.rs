@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::control::types::StreamDirection;
 use crate::domain::types::DeviceId;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -11,11 +12,13 @@ pub struct SessionGeneration(pub u64);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuthorizedSession {
     pub device_id: DeviceId,
+    pub direction: StreamDirection,
     pub generation: SessionGeneration,
 }
 
 pub struct PendingSession {
     device_id: DeviceId,
+    direction: StreamDirection,
     token: String,
     generation: SessionGeneration,
 }
@@ -39,7 +42,7 @@ struct SessionRecord {
 
 #[derive(Default)]
 struct AuthorizationState {
-    sessions: HashMap<DeviceId, SessionRecord>,
+    sessions: HashMap<(DeviceId, StreamDirection), SessionRecord>,
     pending: HashMap<String, PendingApproval>,
     next_generation: u64,
 }
@@ -166,14 +169,22 @@ impl SessionAuthorizer {
         before - state.pending.len()
     }
 
-    pub fn issue(&self, device_id: DeviceId) -> Result<(String, SessionGeneration), String> {
-        let pending = self.prepare(device_id)?;
+    pub fn issue(
+        &self,
+        device_id: DeviceId,
+        direction: StreamDirection,
+    ) -> Result<(String, SessionGeneration), String> {
+        let pending = self.prepare(device_id, direction)?;
         self.commit(pending)
     }
 
     /// Allocate credentials without invalidating the device's current session.
     /// The caller commits only after the replacement stream has started.
-    pub fn prepare(&self, device_id: DeviceId) -> Result<PendingSession, String> {
+    pub fn prepare(
+        &self,
+        device_id: DeviceId,
+        direction: StreamDirection,
+    ) -> Result<PendingSession, String> {
         let mut token_bytes = [0u8; 32];
         getrandom::fill(&mut token_bytes)
             .map_err(|error| format!("failed to generate session token: {error}"))?;
@@ -187,6 +198,7 @@ impl SessionAuthorizer {
         let generation = SessionGeneration(state.next_generation);
         Ok(PendingSession {
             device_id,
+            direction,
             token,
             generation,
         })
@@ -198,7 +210,7 @@ impl SessionAuthorizer {
             .lock()
             .map_err(|_| "authorization state is unavailable".to_string())?;
         state.sessions.insert(
-            pending.device_id,
+            (pending.device_id, pending.direction),
             SessionRecord {
                 token: pending.token.clone(),
                 generation: pending.generation,
@@ -207,54 +219,68 @@ impl SessionAuthorizer {
         Ok((pending.token, pending.generation))
     }
 
-    pub fn authenticate(&self, device_id: &DeviceId, token: &str) -> Option<AuthorizedSession> {
+    pub fn authenticate(
+        &self,
+        device_id: &DeviceId,
+        direction: StreamDirection,
+        token: &str,
+    ) -> Option<AuthorizedSession> {
         let state = self.state.lock().ok()?;
-        let record = state.sessions.get(device_id)?;
+        let record = state.sessions.get(&(device_id.clone(), direction))?;
         constant_time_eq(record.token.as_bytes(), token.as_bytes()).then(|| AuthorizedSession {
             device_id: device_id.clone(),
+            direction,
             generation: record.generation,
         })
     }
 
     pub fn authenticate_token(&self, token: &str) -> Option<AuthorizedSession> {
         let state = self.state.lock().ok()?;
-        state.sessions.iter().find_map(|(device_id, record)| {
+        state.sessions.iter().find_map(|((device_id, direction), record)| {
             constant_time_eq(record.token.as_bytes(), token.as_bytes()).then(|| AuthorizedSession {
                 device_id: device_id.clone(),
+                direction: *direction,
                 generation: record.generation,
             })
         })
     }
 
-    pub fn is_current(&self, device_id: &DeviceId, generation: SessionGeneration) -> bool {
+    pub fn is_current(
+        &self,
+        device_id: &DeviceId,
+        direction: StreamDirection,
+        generation: SessionGeneration,
+    ) -> bool {
         self.state.lock().ok().and_then(|state| {
             state
                 .sessions
-                .get(device_id)
+                .get(&(device_id.clone(), direction))
                 .map(|record| record.generation)
         }) == Some(generation)
     }
 
-    pub fn has_session(&self, device_id: &DeviceId) -> bool {
+    pub fn has_session(&self, device_id: &DeviceId, direction: StreamDirection) -> bool {
         self.state
             .lock()
-            .is_ok_and(|state| state.sessions.contains_key(device_id))
+            .is_ok_and(|state| state.sessions.contains_key(&(device_id.clone(), direction)))
     }
 
-    pub fn revoke(&self, device_id: &DeviceId, generation: Option<SessionGeneration>) -> bool {
+    pub fn revoke(
+        &self,
+        device_id: &DeviceId,
+        direction: StreamDirection,
+        generation: Option<SessionGeneration>,
+    ) -> bool {
         let Ok(mut state) = self.state.lock() else {
             return false;
         };
+        let key = (device_id.clone(), direction);
         if generation.is_some_and(|generation| {
-            state
-                .sessions
-                .get(device_id)
-                .map(|record| record.generation)
-                != Some(generation)
+            state.sessions.get(&key).map(|record| record.generation) != Some(generation)
         }) {
             return false;
         }
-        state.sessions.remove(device_id).is_some()
+        state.sessions.remove(&key).is_some()
     }
 
     pub fn revoke_all(&self) {
@@ -283,28 +309,30 @@ mod tests {
     fn issuing_a_new_session_should_invalidate_the_old_token_and_generation() {
         let authorizer = SessionAuthorizer::default();
         let device_id = DeviceId("phone-1".into());
-        let (old_token, old_generation) = authorizer.issue(device_id.clone()).unwrap();
-        let (new_token, new_generation) = authorizer.issue(device_id.clone()).unwrap();
+        let direction = StreamDirection::PcToPhone;
+        let (old_token, old_generation) = authorizer.issue(device_id.clone(), direction).unwrap();
+        let (new_token, new_generation) = authorizer.issue(device_id.clone(), direction).unwrap();
 
         assert_ne!(old_token, new_token);
         assert_ne!(old_generation, new_generation);
-        assert!(authorizer.authenticate(&device_id, &old_token).is_none());
-        assert!(authorizer.authenticate(&device_id, &new_token).is_some());
-        assert!(!authorizer.is_current(&device_id, old_generation));
-        assert!(authorizer.is_current(&device_id, new_generation));
+        assert!(authorizer.authenticate(&device_id, direction, &old_token).is_none());
+        assert!(authorizer.authenticate(&device_id, direction, &new_token).is_some());
+        assert!(!authorizer.is_current(&device_id, direction, old_generation));
+        assert!(authorizer.is_current(&device_id, direction, new_generation));
     }
 
     #[test]
     fn stale_revocation_should_not_remove_the_current_session() {
         let authorizer = SessionAuthorizer::default();
         let device_id = DeviceId("phone-1".into());
-        let (_, old_generation) = authorizer.issue(device_id.clone()).unwrap();
-        let (token, new_generation) = authorizer.issue(device_id.clone()).unwrap();
+        let direction = StreamDirection::PcToPhone;
+        let (_, old_generation) = authorizer.issue(device_id.clone(), direction).unwrap();
+        let (token, new_generation) = authorizer.issue(device_id.clone(), direction).unwrap();
 
-        assert!(!authorizer.revoke(&device_id, Some(old_generation)));
-        assert!(authorizer.authenticate(&device_id, &token).is_some());
-        assert!(authorizer.revoke(&device_id, Some(new_generation)));
-        assert!(authorizer.authenticate(&device_id, &token).is_none());
+        assert!(!authorizer.revoke(&device_id, direction, Some(old_generation)));
+        assert!(authorizer.authenticate(&device_id, direction, &token).is_some());
+        assert!(authorizer.revoke(&device_id, direction, Some(new_generation)));
+        assert!(authorizer.authenticate(&device_id, direction, &token).is_none());
     }
 
     #[test]
@@ -312,10 +340,77 @@ mod tests {
         let authorizer = SessionAuthorizer::default();
         let phone_one = DeviceId("phone-1".into());
         let phone_two = DeviceId("phone-2".into());
-        let (token, _) = authorizer.issue(phone_one.clone()).unwrap();
+        let direction = StreamDirection::PcToPhone;
+        let (token, _) = authorizer.issue(phone_one.clone(), direction).unwrap();
 
-        assert!(authorizer.authenticate(&phone_one, &token).is_some());
-        assert!(authorizer.authenticate(&phone_two, &token).is_none());
+        assert!(authorizer.authenticate(&phone_one, direction, &token).is_some());
+        assert!(authorizer.authenticate(&phone_two, direction, &token).is_none());
+    }
+
+    #[test]
+    fn both_directions_hold_independent_tokens_and_generations() {
+        let authorizer = SessionAuthorizer::default();
+        let device_id = DeviceId("phone-1".into());
+        let (forward_token, forward_generation) = authorizer
+            .issue(device_id.clone(), StreamDirection::PcToPhone)
+            .unwrap();
+        let (reverse_token, reverse_generation) = authorizer
+            .issue(device_id.clone(), StreamDirection::PhoneToPc)
+            .unwrap();
+
+        assert_ne!(forward_token, reverse_token);
+        assert_ne!(forward_generation, reverse_generation);
+        assert_eq!(
+            authorizer
+                .authenticate(&device_id, StreamDirection::PcToPhone, &forward_token)
+                .map(|session| session.direction),
+            Some(StreamDirection::PcToPhone)
+        );
+        assert_eq!(
+            authorizer
+                .authenticate(&device_id, StreamDirection::PhoneToPc, &reverse_token)
+                .map(|session| session.direction),
+            Some(StreamDirection::PhoneToPc)
+        );
+        assert!(
+            authorizer
+                .authenticate(&device_id, StreamDirection::PhoneToPc, &forward_token)
+                .is_none()
+        );
+        assert_eq!(
+            authorizer
+                .authenticate_token(&forward_token)
+                .map(|session| session.direction),
+            Some(StreamDirection::PcToPhone)
+        );
+        assert_eq!(
+            authorizer
+                .authenticate_token(&reverse_token)
+                .map(|session| session.direction),
+            Some(StreamDirection::PhoneToPc)
+        );
+
+        assert!(authorizer.revoke(&device_id, StreamDirection::PcToPhone, None));
+        assert!(
+            !authorizer.has_session(&device_id, StreamDirection::PcToPhone)
+        );
+        assert!(
+            authorizer
+                .authenticate(&device_id, StreamDirection::PhoneToPc, &reverse_token)
+                .is_some()
+        );
+        assert!(authorizer.is_current(
+            &device_id,
+            StreamDirection::PhoneToPc,
+            reverse_generation
+        ));
+        assert!(
+            !authorizer.is_current(
+                &device_id,
+                StreamDirection::PcToPhone,
+                forward_generation
+            )
+        );
     }
 
     #[test]
@@ -367,14 +462,38 @@ mod tests {
     }
 
     #[test]
+    fn revoke_all_should_clear_both_directions() {
+        let authorizer = SessionAuthorizer::default();
+        let device_id = DeviceId("phone-1".into());
+        let (forward_token, _) = authorizer
+            .issue(device_id.clone(), StreamDirection::PcToPhone)
+            .unwrap();
+        let (reverse_token, _) = authorizer
+            .issue(device_id.clone(), StreamDirection::PhoneToPc)
+            .unwrap();
+
+        authorizer.revoke_all();
+
+        assert!(
+            !authorizer.has_session(&device_id, StreamDirection::PcToPhone)
+        );
+        assert!(
+            !authorizer.has_session(&device_id, StreamDirection::PhoneToPc)
+        );
+        assert!(authorizer.authenticate_token(&forward_token).is_none());
+        assert!(authorizer.authenticate_token(&reverse_token).is_none());
+    }
+
+    #[test]
     fn has_session_should_follow_issue_and_revoke() {
         let authorizer = SessionAuthorizer::default();
         let device_id = DeviceId("phone-1".into());
+        let direction = StreamDirection::PcToPhone;
 
-        assert!(!authorizer.has_session(&device_id));
-        let (_, generation) = authorizer.issue(device_id.clone()).unwrap();
-        assert!(authorizer.has_session(&device_id));
-        assert!(authorizer.revoke(&device_id, Some(generation)));
-        assert!(!authorizer.has_session(&device_id));
+        assert!(!authorizer.has_session(&device_id, direction));
+        let (_, generation) = authorizer.issue(device_id.clone(), direction).unwrap();
+        assert!(authorizer.has_session(&device_id, direction));
+        assert!(authorizer.revoke(&device_id, direction, Some(generation)));
+        assert!(!authorizer.has_session(&device_id, direction));
     }
 }

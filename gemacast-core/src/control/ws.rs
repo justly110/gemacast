@@ -1,6 +1,6 @@
 use crate::control::{
     ControlServerState, SessionGeneration,
-    types::{WsCommand, WsEvent},
+    types::{StreamDirection, WsCommand, WsEvent},
 };
 use crate::domain::types::DeviceId;
 use crate::ports::process_lister::ProcessLister;
@@ -12,6 +12,7 @@ use tokio::sync::mpsc;
 pub async fn handle_ws<P: ProcessLister + 'static>(
     socket: WebSocket,
     device_id: DeviceId,
+    direction: StreamDirection,
     generation: SessionGeneration,
     state: ControlServerState<P>,
 ) {
@@ -21,7 +22,7 @@ pub async fn handle_ws<P: ProcessLister + 'static>(
 
     {
         let mut connections = state.ws_connections.lock().unwrap();
-        connections.insert(device_id.clone(), event_tx.clone());
+        connections.insert((device_id.clone(), direction), event_tx.clone());
     }
 
     loop {
@@ -33,7 +34,7 @@ pub async fn handle_ws<P: ProcessLister + 'static>(
                 match msg_result {
                     Ok(Message::Text(text)) => {
                         tracing::info!("WS Message received from {}: {}", device_id, text);
-                        if let Err(e) = handle_ws_command(&text, &device_id, generation, &state).await {
+                        if let Err(e) = handle_ws_command(&text, &device_id, direction, generation, &state).await {
                             tracing::error!("WebSocket command error for device {}: {}", device_id, e);
                         }
                     }
@@ -77,12 +78,13 @@ pub async fn handle_ws<P: ProcessLister + 'static>(
 
     let is_current = {
         let mut connections = state.ws_connections.lock().unwrap();
+        let key = (device_id.clone(), direction);
         let is_match = connections
-            .get(&device_id)
+            .get(&key)
             .is_some_and(|tx| tx.same_channel(&event_tx));
 
         if is_match {
-            connections.remove(&device_id);
+            connections.remove(&key);
         }
         is_match
     };
@@ -137,6 +139,7 @@ fn is_expected_disconnect(error: &axum::Error) -> bool {
 async fn handle_ws_command<P: ProcessLister + 'static>(
     text: &str,
     device_id: &DeviceId,
+    direction: StreamDirection,
     generation: SessionGeneration,
     state: &ControlServerState<P>,
 ) -> Result<(), String> {
@@ -155,6 +158,7 @@ async fn handle_ws_command<P: ProcessLister + 'static>(
                 .command_tx
                 .send(crate::control::ControlCommand::Disconnect {
                     device_id: device_id.clone(),
+                    direction,
                     remote_addr: dummy_addr,
                     generation: Some(generation),
                     response_tx,

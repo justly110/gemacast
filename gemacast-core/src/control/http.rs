@@ -17,7 +17,8 @@ use tokio_rustls::{TlsAcceptor, server::TlsStream};
 use crate::control::auth::{AuthorizedSession, SessionGeneration};
 use crate::control::types::{
     ChangeBitrateReq, ChangeSourceReq, ConnectReq, ControlErrorResponse, DisconnectReq,
-    PresenceResponse, ProbeReq, ProcessListResponse, SourcesResponse, WsEvent,
+    PlaybackPauseReq, PresenceResponse, ProbeReq, ProcessListResponse, SourcesResponse,
+    StreamDirection, WsEvent,
 };
 use crate::domain::error::{ControlError, GemaCastError, NetworkError};
 use crate::domain::types::{AudioSource, DeviceId, StreamerCapabilities};
@@ -41,8 +42,15 @@ pub enum ControlCommand {
     },
     Disconnect {
         device_id: DeviceId,
+        direction: StreamDirection,
         remote_addr: SocketAddr,
         generation: Option<SessionGeneration>,
+        response_tx: oneshot::Sender<Result<(), String>>,
+    },
+    SetPlaybackPaused {
+        device_id: DeviceId,
+        paused: bool,
+        generation: SessionGeneration,
         response_tx: oneshot::Sender<Result<(), String>>,
     },
     GetSources {
@@ -131,7 +139,7 @@ pub struct ControlServerState<P: ProcessLister + 'static> {
     pub is_broadcasting: Arc<AtomicBool>,
     pub streamer_id: DeviceId,
     pub streamer_name: String,
-    pub ws_connections: Arc<Mutex<HashMap<DeviceId, mpsc::Sender<WsEvent>>>>,
+    pub ws_connections: Arc<Mutex<HashMap<(DeviceId, StreamDirection), mpsc::Sender<WsEvent>>>>,
     pub process_lister: P,
     pub authorizer: crate::control::SessionAuthorizer,
     pub pc_certificate_fingerprint: String,
@@ -148,15 +156,23 @@ fn authenticate_device<P: ProcessLister + 'static>(
     state: &ControlServerState<P>,
     headers: &HeaderMap,
     device_id: &DeviceId,
+    direction: StreamDirection,
 ) -> Option<AuthorizedSession> {
-    bearer_token(headers).and_then(|token| state.authorizer.authenticate(device_id, token))
+    bearer_token(headers)
+        .and_then(|token| state.authorizer.authenticate(device_id, direction, token))
 }
 
 fn authenticate_token<P: ProcessLister + 'static>(
     state: &ControlServerState<P>,
     headers: &HeaderMap,
+    direction: StreamDirection,
 ) -> Option<AuthorizedSession> {
-    bearer_token(headers).and_then(|token| state.authorizer.authenticate_token(token))
+    bearer_token(headers).and_then(|token| {
+        state
+            .authorizer
+            .authenticate_token(token)
+            .filter(|session| session.direction == direction)
+    })
 }
 
 fn unauthorized() -> axum::response::Response {
@@ -191,6 +207,7 @@ fn build_router<P: ProcessLister + Clone + 'static>(state: ControlServerState<P>
         .route("/probe", post(handle_probe::<P>))
         .route("/connect", post(handle_connect::<P>))
         .route("/disconnect", post(handle_disconnect::<P>))
+        .route("/playback-pause", post(handle_playback_pause::<P>))
         .route("/sources", get(handle_get_sources::<P>))
         .route("/processes", get(handle_get_processes::<P>))
         .route("/change-source", post(handle_change_source::<P>))
@@ -360,7 +377,8 @@ async fn handle_connect<P: ProcessLister + 'static>(
         );
     }
 
-    let current_session = authenticate_device(&state, &headers, &req.device_id);
+    let current_session =
+        authenticate_device(&state, &headers, &req.device_id, req.direction);
     let authorized = current_session.is_some();
     let (response_tx, response_rx) = oneshot::channel();
     if state
@@ -427,8 +445,14 @@ async fn handle_disconnect<P: ProcessLister + 'static>(
     headers: HeaderMap,
     Json(req): Json<DisconnectReq>,
 ) -> axum::response::Response {
-    tracing::info!("HTTP POST /disconnect from {:?}", req.device_id);
-    let Some(session) = authenticate_device(&state, &headers, &req.device_id) else {
+    tracing::info!(
+        "HTTP POST /disconnect from {:?} direction={:?}",
+        req.device_id,
+        req.direction
+    );
+    let Some(session) =
+        authenticate_device(&state, &headers, &req.device_id, req.direction)
+    else {
         return unauthorized();
     };
     let (response_tx, response_rx) = oneshot::channel();
@@ -436,8 +460,50 @@ async fn handle_disconnect<P: ProcessLister + 'static>(
         .command_tx
         .send(ControlCommand::Disconnect {
             device_id: req.device_id,
+            direction: req.direction,
             remote_addr: addr,
             generation: Some(session.generation),
+            response_tx,
+        })
+        .await
+        .is_err()
+    {
+        return control_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "dispatcher_unavailable",
+            "control dispatcher is unavailable",
+        );
+    }
+    await_mutation(response_rx).await
+}
+
+async fn handle_playback_pause<P: ProcessLister + 'static>(
+    State(state): State<ControlServerState<P>>,
+    axum::extract::ConnectInfo(PeerAddr(addr)): axum::extract::ConnectInfo<PeerAddr>,
+    headers: HeaderMap,
+    Json(req): Json<PlaybackPauseReq>,
+) -> axum::response::Response {
+    tracing::info!(
+        "HTTP POST /playback-pause from {:?} paused={}",
+        req.device_id,
+        req.paused
+    );
+    let _ = addr;
+    let Some(session) = authenticate_device(
+        &state,
+        &headers,
+        &req.device_id,
+        StreamDirection::PcToPhone,
+    ) else {
+        return unauthorized();
+    };
+    let (response_tx, response_rx) = oneshot::channel();
+    if state
+        .command_tx
+        .send(ControlCommand::SetPlaybackPaused {
+            device_id: req.device_id,
+            paused: req.paused,
+            generation: session.generation,
             response_tx,
         })
         .await
@@ -459,7 +525,7 @@ async fn handle_get_sources<P: ProcessLister + 'static>(
 ) -> axum::response::Response {
     tracing::info!("HTTP GET /sources");
     let _ = addr;
-    if authenticate_token(&state, &headers).is_none() {
+    if authenticate_token(&state, &headers, StreamDirection::PcToPhone).is_none() {
         return unauthorized();
     }
     let (response_tx, response_rx) = oneshot::channel();
@@ -490,7 +556,14 @@ async fn handle_change_source<P: ProcessLister + 'static>(
 ) -> axum::response::Response {
     tracing::info!("HTTP POST /change-source from {:?}", req.device_id);
     let _ = addr;
-    if authenticate_device(&state, &headers, &req.device_id).is_none() {
+    if authenticate_device(
+        &state,
+        &headers,
+        &req.device_id,
+        StreamDirection::PcToPhone,
+    )
+    .is_none()
+    {
         return unauthorized();
     }
     let (response_tx, response_rx) = oneshot::channel();
@@ -521,7 +594,14 @@ async fn handle_change_bitrate<P: ProcessLister + 'static>(
 ) -> axum::response::Response {
     tracing::info!("HTTP POST /change-bitrate from {:?}", req.device_id);
     let _ = addr;
-    if authenticate_device(&state, &headers, &req.device_id).is_none() {
+    if authenticate_device(
+        &state,
+        &headers,
+        &req.device_id,
+        StreamDirection::PcToPhone,
+    )
+    .is_none()
+    {
         return unauthorized();
     }
     let (response_tx, response_rx) = oneshot::channel();
@@ -551,7 +631,7 @@ async fn handle_get_processes<P: ProcessLister + 'static>(
 ) -> axum::response::Response {
     tracing::info!("HTTP GET /processes");
     let _ = addr;
-    if authenticate_token(&state, &headers).is_none() {
+    if authenticate_token(&state, &headers, StreamDirection::PcToPhone).is_none() {
         return unauthorized();
     }
     let processes = state.process_lister.list_processes();
@@ -574,22 +654,43 @@ async fn handle_ws_upgrade<P: ProcessLister + 'static>(
     };
 
     let _ = addr;
-    let Some(session) = authenticate_device(&state, &headers, &device_id) else {
+    let direction = params
+        .get("direction")
+        .map(|value| match value.as_str() {
+            "phoneToPc" => Ok(StreamDirection::PhoneToPc),
+            "pcToPhone" => Ok(StreamDirection::PcToPhone),
+            other => Err(other),
+        })
+        .transpose();
+    let direction = match direction {
+        Ok(direction) => direction.unwrap_or_default(),
+        Err(other) => {
+            return (
+                StatusCode::BAD_REQUEST,
+                format!("Unknown stream direction: {other}"),
+            )
+                .into_response();
+        }
+    };
+    let Some(session) = authenticate_device(&state, &headers, &device_id, direction) else {
         return unauthorized();
     };
     let generation = session.generation;
 
-    ws.on_upgrade(move |socket| crate::control::ws::handle_ws(socket, device_id, generation, state))
+    ws.on_upgrade(move |socket| {
+        crate::control::ws::handle_ws(socket, device_id, direction, generation, state)
+    })
 }
 
 pub async fn send_ws_event(
-    ws_connections: &Arc<Mutex<HashMap<DeviceId, mpsc::Sender<WsEvent>>>>,
+    ws_connections: &Arc<Mutex<HashMap<(DeviceId, StreamDirection), mpsc::Sender<WsEvent>>>>,
     device_id: &DeviceId,
+    direction: StreamDirection,
     event: WsEvent,
 ) -> Result<(), GemaCastError> {
     let ws_tx = {
         let connections = ws_connections.lock().unwrap();
-        connections.get(device_id).cloned()
+        connections.get(&(device_id.clone(), direction)).cloned()
     };
 
     if let Some(tx) = ws_tx {
@@ -603,7 +704,7 @@ pub async fn send_ws_event(
 }
 
 pub async fn broadcast_ws_event(
-    ws_connections: &Arc<Mutex<HashMap<DeviceId, mpsc::Sender<WsEvent>>>>,
+    ws_connections: &Arc<Mutex<HashMap<(DeviceId, StreamDirection), mpsc::Sender<WsEvent>>>>,
     event: WsEvent,
 ) -> usize {
     let targets: Vec<mpsc::Sender<WsEvent>> = {
@@ -884,7 +985,9 @@ mod tests {
             source: AudioSource::Desktop,
         };
 
-        let (token, _) = authorizer.issue(req_body.device_id.clone()).unwrap();
+        let (token, _) = authorizer
+            .issue(req_body.device_id.clone(), StreamDirection::PcToPhone)
+            .unwrap();
         let request_task = tokio::spawn(async move {
             client
                 .post(format!("{}/change-source", base_url))
@@ -923,7 +1026,9 @@ mod tests {
             bitrate: Some(192000),
         };
 
-        let (token, _) = authorizer.issue(req_body.device_id.clone()).unwrap();
+        let (token, _) = authorizer
+            .issue(req_body.device_id.clone(), StreamDirection::PcToPhone)
+            .unwrap();
         let request_task = tokio::spawn(async move {
             client
                 .post(format!("{}/change-bitrate", base_url))
@@ -981,6 +1086,119 @@ mod tests {
 
         let body: ControlErrorResponse = res.json().await.unwrap();
         assert_eq!(body.code, "streamer_offline");
+    }
+
+    #[tokio::test]
+    async fn disconnect_endpoint_should_default_legacy_payload_to_pc_to_phone() {
+        let (base_url, mut command_rx, authorizer) = spawn_test_server().await;
+        let client = reqwest::Client::new();
+        let device_id = DeviceId("legacy-device".into());
+        let (token, generation) = authorizer
+            .issue(device_id.clone(), StreamDirection::PcToPhone)
+            .unwrap();
+
+        let request_task = tokio::spawn(async move {
+            client
+                .post(format!("{}/disconnect", base_url))
+                .bearer_auth(token)
+                .json(&serde_json::json!({"deviceId": "legacy-device"}))
+                .send()
+                .await
+                .unwrap()
+        });
+
+        match command_rx.recv().await.unwrap() {
+            ControlCommand::Disconnect {
+                device_id,
+                direction,
+                generation: dispatched_generation,
+                response_tx,
+                ..
+            } => {
+                assert_eq!(device_id.0, "legacy-device");
+                assert_eq!(direction, StreamDirection::PcToPhone);
+                assert_eq!(dispatched_generation, Some(generation));
+                let _ = response_tx.send(Ok(()));
+            }
+            _ => panic!("Expected ControlCommand::Disconnect"),
+        }
+
+        let response = request_task.await.unwrap();
+        assert!(response.status().is_success());
+    }
+
+    #[tokio::test]
+    async fn playback_pause_endpoint_requires_a_pc_to_phone_token_and_forwards_generation() {
+        let (base_url, mut command_rx, authorizer) = spawn_test_server().await;
+        let client = reqwest::Client::new();
+        let device_id = DeviceId("pause-device".into());
+        let (reverse_token, _) = authorizer
+            .issue(device_id.clone(), StreamDirection::PhoneToPc)
+            .unwrap();
+
+        let rejected = client
+            .post(format!("{}/playback-pause", base_url))
+            .bearer_auth(&reverse_token)
+            .json(&crate::control::types::PlaybackPauseReq {
+                device_id: device_id.clone(),
+                paused: true,
+            })
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(rejected.status(), reqwest::StatusCode::UNAUTHORIZED);
+
+        let (forward_token, forward_generation) = authorizer
+            .issue(device_id.clone(), StreamDirection::PcToPhone)
+            .unwrap();
+        let request_task = tokio::spawn(async move {
+            client
+                .post(format!("{}/playback-pause", base_url))
+                .bearer_auth(forward_token)
+                .json(&crate::control::types::PlaybackPauseReq {
+                    device_id: DeviceId("pause-device".into()),
+                    paused: true,
+                })
+                .send()
+                .await
+                .unwrap()
+        });
+
+        match command_rx.recv().await.unwrap() {
+            ControlCommand::SetPlaybackPaused {
+                device_id,
+                paused,
+                generation,
+                response_tx,
+            } => {
+                assert_eq!(device_id.0, "pause-device");
+                assert!(paused);
+                assert_eq!(generation, forward_generation);
+                let _ = response_tx.send(Ok(()));
+            }
+            _ => panic!("Expected ControlCommand::SetPlaybackPaused"),
+        }
+
+        let response = request_task.await.unwrap();
+        assert!(response.status().is_success());
+    }
+
+    #[tokio::test]
+    async fn playback_control_endpoints_reject_reverse_tokens() {
+        let (base_url, _command_rx, authorizer) = spawn_test_server().await;
+        let client = reqwest::Client::new();
+        let device_id = DeviceId("mic-device".into());
+        let (reverse_token, _) = authorizer
+            .issue(device_id.clone(), StreamDirection::PhoneToPc)
+            .unwrap();
+
+        let response = client
+            .get(format!("{}/sources", base_url))
+            .bearer_auth(reverse_token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), reqwest::StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]

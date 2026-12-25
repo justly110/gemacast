@@ -3,7 +3,7 @@ use serde::{Deserialize, Serialize};
 use crate::domain::types::{AudioSource, ConnectionMode, DeviceId, JitterConfig, NetworkLink};
 
 /// Direction of an audio session between the phone and the PC.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub enum StreamDirection {
     #[default]
@@ -68,6 +68,15 @@ fn default_bitrate() -> Option<i32> {
 #[serde(rename_all = "camelCase")]
 pub struct DisconnectReq {
     pub device_id: DeviceId,
+    #[serde(default)]
+    pub direction: StreamDirection,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaybackPauseReq {
+    pub device_id: DeviceId,
+    pub paused: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -237,6 +246,40 @@ mod tests {
                 parsed.source,
                 Some(AudioSource::Process { pid: 42, .. })
             ));
+        }
+    }
+
+    mod disconnect_req {
+        use super::*;
+
+        #[test]
+        fn direction_should_default_to_pc_to_phone_for_legacy_payloads() {
+            let legacy: DisconnectReq =
+                serde_json::from_str(r#"{"deviceId":"phone-1"}"#).unwrap();
+            assert_eq!(legacy.direction, StreamDirection::PcToPhone);
+
+            let reverse: DisconnectReq =
+                serde_json::from_str(r#"{"deviceId":"phone-1","direction":"phoneToPc"}"#)
+                    .unwrap();
+            assert_eq!(reverse.direction, StreamDirection::PhoneToPc);
+        }
+    }
+
+    mod playback_pause_req {
+        use super::*;
+
+        #[test]
+        fn round_trips_with_camel_case_fields() {
+            let req = PlaybackPauseReq {
+                device_id: DeviceId("phone-1".into()),
+                paused: true,
+            };
+            let json = serde_json::to_value(&req).unwrap();
+            assert_eq!(json["deviceId"], "phone-1");
+            assert_eq!(json["paused"], true);
+            let parsed: PlaybackPauseReq = serde_json::from_value(json).unwrap();
+            assert_eq!(parsed.device_id, req.device_id);
+            assert!(parsed.paused);
         }
     }
 

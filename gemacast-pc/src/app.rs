@@ -14,10 +14,11 @@ use tray_icon::menu::MenuEvent;
 /// Display a native error dialog to the user.
 fn display_error_dialog(message: String) {
     tracing::error!("FATAL ERROR: {}", message);
-    rfd::MessageDialog::new()
+    crate::dialog::MessageDialog::new()
         .set_title("Gemacast Error!")
         .set_description(message)
-        .set_level(rfd::MessageLevel::Error)
+        .set_level(crate::dialog::MessageLevel::Error)
+        .set_topmost(true)
         .show();
 }
 

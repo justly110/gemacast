@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -7,8 +8,8 @@ use base64::Engine;
 use crate::control::device_auth::{build_device_auth_transcript, pairing_code};
 use crate::control::tls::{client_config, response_certificate_fingerprint};
 use crate::control::types::{
-    ConnectReq, ControlErrorResponse, DeviceAuthRequest, DisconnectReq, PresenceResponse, ProbeReq,
-    ProcessListResponse, SourcesResponse,
+    ConnectReq, ControlErrorResponse, DeviceAuthRequest, DisconnectReq, PlaybackPauseReq,
+    PresenceResponse, ProbeReq, ProcessListResponse, SourcesResponse, StreamDirection,
 };
 use crate::domain::error::{ControlError, GemaCastError};
 use crate::domain::types::{AudioSource, DeviceId, ProcessInfo, StreamerCapabilities};
@@ -32,11 +33,15 @@ fn request_error(error: reqwest::Error) -> GemaCastError {
     ControlError::HttpRequestFailed(format_error_chain(&error)).into()
 }
 
+/// Shared credentials keyed by stream direction so a phone microphone session
+/// and a PC playback session can coexist for the same PC.
+pub type SharedControlCredentials = Arc<Mutex<HashMap<StreamDirection, ControlCredentials>>>;
+
 pub struct HttpControlClient {
     bootstrap_client: reqwest::Client,
     base_url: String,
     request_timeout: Duration,
-    credentials: Arc<Mutex<Option<ControlCredentials>>>,
+    credentials: SharedControlCredentials,
 }
 
 #[derive(Debug, Clone)]
@@ -83,13 +88,13 @@ impl HttpControlClient {
     }
 
     pub fn with_timeout(target_ip: IpAddr, timeout: Duration) -> Self {
-        Self::with_shared_credentials(target_ip, timeout, Arc::new(Mutex::new(None)))
+        Self::with_shared_credentials(target_ip, timeout, Arc::new(Mutex::new(HashMap::new())))
     }
 
     pub fn with_shared_credentials(
         target_ip: IpAddr,
         timeout: Duration,
-        credentials: Arc<Mutex<Option<ControlCredentials>>>,
+        credentials: SharedControlCredentials,
     ) -> Self {
         let bootstrap_client = build_https_client(timeout, None).unwrap_or_else(|reason| {
             panic!("failed to initialize the mandatory HTTPS control client: {reason}")
@@ -103,11 +108,15 @@ impl HttpControlClient {
         }
     }
 
-    fn credential_for(&self, device_id: Option<&DeviceId>) -> Option<ControlCredentials> {
+    fn credential_for(
+        &self,
+        device_id: Option<&DeviceId>,
+        direction: StreamDirection,
+    ) -> Option<ControlCredentials> {
         self.credentials
             .lock()
             .ok()
-            .and_then(|credentials| credentials.clone())
+            .and_then(|credentials| credentials.get(&direction).cloned())
             .filter(|credential| {
                 device_id.is_none_or(|device_id| device_id == &credential.device_id)
             })
@@ -139,13 +148,21 @@ impl HttpControlClient {
         }
     }
 
-    pub fn session_token(&self, device_id: &DeviceId) -> Option<String> {
-        self.credential_for(Some(device_id))
+    pub fn session_token(
+        &self,
+        device_id: &DeviceId,
+        direction: StreamDirection,
+    ) -> Option<String> {
+        self.credential_for(Some(device_id), direction)
             .map(|credentials| credentials.token)
     }
 
-    pub fn session_credentials(&self, device_id: &DeviceId) -> Option<ControlCredentials> {
-        self.credential_for(Some(device_id))
+    pub fn session_credentials(
+        &self,
+        device_id: &DeviceId,
+        direction: StreamDirection,
+    ) -> Option<ControlCredentials> {
+        self.credential_for(Some(device_id), direction)
     }
 
     async fn ensure_success(
@@ -203,6 +220,7 @@ impl HttpControlClient {
         signer: Option<&dyn DeviceAuthSigner>,
     ) -> Result<PresenceResponse, GemaCastError> {
         let device_id = connect_req.device_id.clone();
+        let direction = connect_req.direction;
         if connect_req.device_auth.is_none() {
             let signer = signer.ok_or_else(|| ControlError::Rejected {
                 reason: "device authentication is unavailable".into(),
@@ -347,13 +365,15 @@ impl HttpControlClient {
                     pc_certificate_fingerprint: pc_fingerprint,
                 };
                 if let Ok(mut credentials) = self.credentials.lock() {
-                    *credentials = Some(new_credentials);
+                    credentials.insert(direction, new_credentials);
                 }
                 if let Some((pc_id, fingerprint)) = candidate_pc_identity.take()
                     && let Some(signer) = signer
                     && let Err(reason) = signer.remember_pc_identity(&pc_id, &fingerprint)
                 {
-                    let _ = self.send_disconnect_request(device_id.clone()).await;
+                    let _ = self
+                        .send_disconnect_request(device_id.clone(), direction)
+                        .await;
                     return Err(ControlError::Rejected {
                         reason: format!("failed to remember the approved PC: {reason}"),
                     }
@@ -378,28 +398,54 @@ impl HttpControlClient {
         }
     }
 
-    pub async fn send_disconnect_request(&self, device_id: DeviceId) -> Result<(), GemaCastError> {
-        let credential = self.credential_for(Some(&device_id));
+    pub async fn send_disconnect_request(
+        &self,
+        device_id: DeviceId,
+        direction: StreamDirection,
+    ) -> Result<(), GemaCastError> {
+        let credential = self.credential_for(Some(&device_id), direction);
         let client = self.client_for(credential.as_ref())?;
         let response = Self::authorize(
             client.post(format!("{}/disconnect", self.base_url)),
             credential.as_ref(),
         )
-        .json(&DisconnectReq { device_id })
+        .json(&DisconnectReq {
+            device_id,
+            direction,
+        })
         .send()
         .await
         .map_err(request_error)?;
         Self::ensure_success(response).await?;
         if let Ok(mut credentials) = self.credentials.lock() {
-            *credentials = None;
+            credentials.remove(&direction);
         }
+        Ok(())
+    }
+
+    pub async fn send_playback_pause_request(
+        &self,
+        device_id: DeviceId,
+        paused: bool,
+    ) -> Result<(), GemaCastError> {
+        let credential = self.credential_for(Some(&device_id), StreamDirection::PcToPhone);
+        let client = self.client_for(credential.as_ref())?;
+        let response = Self::authorize(
+            client.post(format!("{}/playback-pause", self.base_url)),
+            credential.as_ref(),
+        )
+        .json(&PlaybackPauseReq { device_id, paused })
+        .send()
+        .await
+        .map_err(request_error)?;
+        Self::ensure_success(response).await?;
         Ok(())
     }
 
     pub async fn request_audio_sources(
         &self,
     ) -> Result<(Vec<AudioSource>, StreamerCapabilities), GemaCastError> {
-        let credential = self.credential_for(None);
+        let credential = self.credential_for(None, StreamDirection::PcToPhone);
         let client = self.client_for(credential.as_ref())?;
         let response = Self::authorize(
             client.get(format!("{}/sources", self.base_url)),
@@ -421,7 +467,7 @@ impl HttpControlClient {
         device_id: DeviceId,
         source: AudioSource,
     ) -> Result<(), GemaCastError> {
-        let credential = self.credential_for(Some(&device_id));
+        let credential = self.credential_for(Some(&device_id), StreamDirection::PcToPhone);
         let client = self.client_for(credential.as_ref())?;
         let response = Self::authorize(
             client.post(format!("{}/change-source", self.base_url)),
@@ -440,7 +486,7 @@ impl HttpControlClient {
         device_id: DeviceId,
         bitrate: Option<i32>,
     ) -> Result<(), GemaCastError> {
-        let credential = self.credential_for(Some(&device_id));
+        let credential = self.credential_for(Some(&device_id), StreamDirection::PcToPhone);
         let client = self.client_for(credential.as_ref())?;
         let response = Self::authorize(
             client.post(format!("{}/change-bitrate", self.base_url)),
@@ -458,7 +504,7 @@ impl HttpControlClient {
         &self,
         device_id: Option<DeviceId>,
     ) -> Result<PresenceResponse, GemaCastError> {
-        let credential = self.credential_for(device_id.as_ref());
+        let credential = self.credential_for(device_id.as_ref(), StreamDirection::PcToPhone);
         let client = self.client_for(credential.as_ref())?;
         let resp = client
             .post(format!("{}/probe", self.base_url))
@@ -478,7 +524,7 @@ impl HttpControlClient {
     }
 
     pub async fn request_process_list(&self) -> Result<Vec<ProcessInfo>, GemaCastError> {
-        let credential = self.credential_for(None);
+        let credential = self.credential_for(None, StreamDirection::PcToPhone);
         let client = self.client_for(credential.as_ref())?;
         let response = Self::authorize(
             client.get(format!("{}/processes", self.base_url)),

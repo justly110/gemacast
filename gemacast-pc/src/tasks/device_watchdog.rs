@@ -41,7 +41,8 @@ pub async fn evict_stale_devices(
         if let Err(error) = microphone.stop(&device_id).await {
             tracing::warn!("Failed to stop evicted microphone session: {error}");
         }
-        authorizer.revoke(&device_id, None);
+        authorizer.revoke(&device_id, gemacast_core::control::types::StreamDirection::PcToPhone, None);
+        authorizer.revoke(&device_id, gemacast_core::control::types::StreamDirection::PhoneToPc, None);
     }
 }
 

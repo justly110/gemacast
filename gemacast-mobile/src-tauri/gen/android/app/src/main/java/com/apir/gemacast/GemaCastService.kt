@@ -60,7 +60,23 @@ class GemaCastService : Service() {
     private val scope = CoroutineScope(Dispatchers.IO)
 
     private var isPlayingState = true
-    @Volatile private var isMicrophoneMode = false
+    @Volatile private var isPlaybackActive = false
+    @Volatile private var isMicrophoneActive = false
+
+    private fun syncRunningFlag() {
+        isRunning = isPlaybackActive || isMicrophoneActive
+    }
+
+    private fun activeForegroundTypes(): Int {
+        var types = 0
+        if (isPlaybackActive) {
+            types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+        }
+        if (isMicrophoneActive) {
+            types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+        }
+        return types
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -183,8 +199,8 @@ class GemaCastService : Service() {
                 // Notification sound. Do nothing, just mix over it.
             }
             AudioManager.AUDIOFOCUS_GAIN -> {
-                // The phone call ended or interruption finished. Resume streaming.
-                if (isRunning && !isPlayingState) {
+                // The phone call ended or interruption finished. Resume playback.
+                if (isPlaybackActive && !isPlayingState) {
                     sendUdpCommand("RESUME")
                 }
             }
@@ -284,42 +300,45 @@ class GemaCastService : Service() {
                 android.Manifest.permission.RECORD_AUDIO
             ) != android.content.pm.PackageManager.PERMISSION_GRANTED
         ) {
-            sendUdpCommandSync("DISCONNECT")
-            stopStreaming()
+            // Permission loss only ends the microphone direction; playback stays alive.
+            sendUdpCommandSync("STOP_MICROPHONE")
+            stopMicrophoneOnly()
             return
         }
 
-        isMicrophoneMode = true
-        isRunning = true
-        isPlayingState = true
-        releaseMediaSession()
-        if (audioFocusRequest != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            audioManager.abandonAudioFocusRequest(audioFocusRequest!!)
-            audioFocusRequest = null
-        } else {
-            @Suppress("DEPRECATION")
-            audioManager.abandonAudioFocus(audioFocusChangeListener)
+        isMicrophoneActive = true
+        syncRunningFlag()
+        if (!isPlaybackActive) {
+            isPlayingState = true
+            releaseMediaSession()
+            if (audioFocusRequest != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                audioManager.abandonAudioFocusRequest(audioFocusRequest!!)
+                audioFocusRequest = null
+            } else {
+                @Suppress("DEPRECATION")
+                audioManager.abandonAudioFocus(audioFocusChangeListener)
+            }
         }
         acquireWakeLock()
 
         try {
             val notification = buildMicrophoneNotification()
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                startForeground(
-                    NOTIFICATION_ID,
-                    notification,
-                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-                )
+                startForeground(NOTIFICATION_ID, notification, activeForegroundTypes())
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
         } catch (e: Exception) {
             e.printStackTrace()
             android.util.Log.e("GemaCastService", "Failed to start microphone foreground service", e)
-            sendUdpCommandSync("DISCONNECT")
-            isMicrophoneMode = false
-            isRunning = false
-            stopStreaming()
+            sendUdpCommandSync("STOP_MICROPHONE")
+            isMicrophoneActive = false
+            syncRunningFlag()
+            if (isPlaybackActive) {
+                buildAndShowNotification()
+            } else {
+                stopStreaming()
+            }
         }
     }
 
@@ -346,41 +365,30 @@ class GemaCastService : Service() {
     }
 
     private fun buildAndShowNotification() {
-        if (isMicrophoneMode) {
-            try {
-                val notification = buildMicrophoneNotification()
-                // On Android 14+ switching the foreground-service type requires
-                // calling startForeground again with the new type bitmask.
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                    startForeground(
-                        NOTIFICATION_ID,
-                        notification,
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-                    )
-                } else {
-                    startForeground(NOTIFICATION_ID, notification)
-                }
-            } catch (e: Exception) {
-                e.printStackTrace()
-                sendUdpCommandSync("DISCONNECT")
-                stopStreaming()
-            }
-            return
+        val notification = if (isMicrophoneActive) {
+            buildMicrophoneNotification()
+        } else {
+            // `MediaStyle().setMediaSession(token)` captures the token at build time.
+            // A fresh session per stream means a fresh token, and the START branch
+            // calls `ensureMediaSession()` BEFORE `updatePlaybackState(true)` — that
+            // order is load-bearing; inverting it would bind the notification to a
+            // session that is not the one the panel controls.
+            buildNotificationForPlaybackState(isPlayingState) ?: return
         }
-        // `MediaStyle().setMediaSession(token)` captures the token at build time.
-        // A fresh session per stream means a fresh token, and the START branch
-        // calls `ensureMediaSession()` BEFORE `updatePlaybackState(true)` — that
-        // order is load-bearing; inverting it would bind the notification to a
-        // session that is not the one the panel controls.
-        val notification = buildNotificationForPlaybackState(isPlayingState) ?: return
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+                startForeground(NOTIFICATION_ID, notification, activeForegroundTypes())
             } else {
                 startForeground(NOTIFICATION_ID, notification)
             }
         } catch (e: Exception) {
             e.printStackTrace()
+            if (isMicrophoneActive && !isPlaybackActive) {
+                sendUdpCommandSync("STOP_MICROPHONE")
+                isMicrophoneActive = false
+                syncRunningFlag()
+                stopStreaming()
+            }
         }
     }
 
@@ -421,19 +429,30 @@ class GemaCastService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (isMicrophoneActive && androidx.core.content.ContextCompat.checkSelfPermission(
+                this,
+                android.Manifest.permission.RECORD_AUDIO
+            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            // The system revoked recording permission: drop only the microphone direction.
+            sendUdpCommandSync("STOP_MICROPHONE")
+            stopMicrophoneOnly()
+            return START_NOT_STICKY
+        }
+
         when (intent?.action) {
             "SYNC_MICROPHONE" -> {
                 startMicrophoneForeground()
                 return START_NOT_STICKY
             }
             "SYNC_MICROPHONE_STOP" -> {
-                stopStreaming()
+                stopMicrophoneOnly()
                 return START_NOT_STICKY
             }
         }
 
         val currentState = when {
-            !isRunning -> PlaybackState.STOPPED
+            !isPlaybackActive -> PlaybackState.STOPPED
             isPlayingState -> PlaybackState.PLAYING
             else -> PlaybackState.PAUSED
         }
@@ -447,23 +466,22 @@ class GemaCastService : Service() {
         }
 
         if (transition.cleanup) {
-            stopStreaming()
+            stopPlaybackOnly()
             return START_NOT_STICKY
         }
 
         when (transition.state) {
             PlaybackState.PAUSED -> {
-                if (isMicrophoneMode) {
-                    buildAndShowNotification()
-                } else {
+                if (isPlaybackActive) {
                     updatePlaybackState(false)
+                } else if (isMicrophoneActive) {
+                    buildAndShowNotification()
                 }
             }
             PlaybackState.PLAYING -> {
                 val isExclusive = intent?.getBooleanExtra("EXCLUSIVE_MODE", false) ?: false
-                val wasMicrophone = isMicrophoneMode
-                isMicrophoneMode = false
-                isRunning = true
+                isPlaybackActive = true
+                syncRunningFlag()
                 // Must precede `updatePlaybackState(true)` below — see the token
                 // note in `buildAndShowNotification()`.
                 ensureMediaSession().isActive = true
@@ -480,26 +498,14 @@ class GemaCastService : Service() {
                         audioManager.abandonAudioFocus(audioFocusChangeListener)
                     }
                 }
-                if (wasMicrophone && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    val playbackNotification = buildNotificationForPlaybackState(true)
-                    if (playbackNotification != null) {
-                        startForeground(
-                            NOTIFICATION_ID,
-                            playbackNotification,
-                            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-                        )
-                    }
-                }
                 updatePlaybackState(true)
             }
-            PlaybackState.STOPPED -> stopStreaming()
+            PlaybackState.STOPPED -> stopPlaybackOnly()
         }
         return START_NOT_STICKY
     }
 
-    private fun stopStreaming() {
-        isMicrophoneMode = false
-        isRunning = false
+    private fun releasePlaybackSession() {
         // Post the terminal state first so any attached controller observes
         // STATE_STOPPED, then drop the session entirely. Deactivating alone is
         // not enough: an unreleased session stays in MediaSessionManager and OEM
@@ -513,18 +519,58 @@ class GemaCastService : Service() {
             )
         }
         releaseMediaSession()
+    }
+
+    private fun abandonAudioFocus() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
+            audioFocusRequest = null
+        } else {
+            @Suppress("DEPRECATION")
+            audioManager.abandonAudioFocus(audioFocusChangeListener)
+        }
+    }
+
+    private fun stopPlaybackOnly() {
+        isPlaybackActive = false
+        syncRunningFlag()
+        releasePlaybackSession()
+        abandonAudioFocus()
+        if (isMicrophoneActive) {
+            // Playback stopped while the microphone is still streaming: keep the
+            // foreground service, wake lock, and microphone notification alive.
+            acquireWakeLock()
+            buildAndShowNotification()
+        } else {
+            stopStreaming()
+        }
+    }
+
+    private fun stopMicrophoneOnly() {
+        isMicrophoneActive = false
+        syncRunningFlag()
+        if (isPlaybackActive) {
+            // Microphone stopped while playback is still connected: keep the
+            // MediaSession and restore the playback notification/foreground type.
+            acquireWakeLock()
+            buildAndShowNotification()
+        } else {
+            stopStreaming()
+        }
+    }
+
+    private fun stopStreaming() {
+        isPlaybackActive = false
+        isMicrophoneActive = false
+        syncRunningFlag()
+        releasePlaybackSession()
         wakeLock?.let { if (it.isHeld) it.release() }
         wakeLock = null
         highPerfWifiLock?.let { if (it.isHeld) it.release() }
         highPerfWifiLock = null
         lowLatencyWifiLock?.let { if (it.isHeld) it.release() }
         lowLatencyWifiLock = null
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            audioFocusRequest?.let { audioManager.abandonAudioFocusRequest(it) }
-        } else {
-            @Suppress("DEPRECATION")
-            audioManager.abandonAudioFocus(audioFocusChangeListener)
-        }
+        abandonAudioFocus()
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -562,12 +608,14 @@ class GemaCastService : Service() {
     }
 
     override fun onDestroy() {
-        val wasMicrophone = isMicrophoneMode
-        isMicrophoneMode = false
-        if (wasMicrophone || isRunning) {
+        val wasMicrophone = isMicrophoneActive
+        val wasPlayback = isPlaybackActive
+        isMicrophoneActive = false
+        isPlaybackActive = false
+        syncRunningFlag()
+        if (wasMicrophone || wasPlayback) {
             sendUdpCommandSync("DISCONNECT")
         }
-        isRunning = false
         wakeLock?.let { if (it.isHeld) it.release() }
         wakeLock = null
         highPerfWifiLock?.let { if (it.isHeld) it.release() }
