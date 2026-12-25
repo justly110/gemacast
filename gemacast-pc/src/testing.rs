@@ -13,7 +13,7 @@ pub mod mocks {
 
     use crate::traits::{
         AudioController, ConnectionApprovalRequest, DeviceNotifier, DeviceRegistry,
-        RegistrationOutcome, TrayNotifier,
+        MicrophoneController, MicrophoneSessionParams, RegistrationOutcome, TrayNotifier,
     };
 
     // -----------------------------------------------------------------------
@@ -255,6 +255,83 @@ pub mod mocks {
         async fn shutdown(&self) -> Result<(), String> {
             self.calls.lock().unwrap().push(AudioCall::Shutdown);
             Ok(())
+        }
+    }
+
+    // -----------------------------------------------------------------------
+    // MockMicrophoneController
+    // -----------------------------------------------------------------------
+
+    #[derive(Debug, Clone)]
+    pub enum MicrophoneCall {
+        Start {
+            device_id: DeviceId,
+            mode: gemacast_core::domain::types::ConnectionMode,
+            generation: u64,
+        },
+        Stop {
+            device_id: DeviceId,
+        },
+        StopAll,
+    }
+
+    pub struct MockMicrophoneController {
+        pub calls: Mutex<Vec<MicrophoneCall>>,
+        active: Mutex<std::collections::HashSet<DeviceId>>,
+        start_result: Mutex<Result<(), String>>,
+    }
+
+    #[allow(clippy::new_without_default)]
+    impl MockMicrophoneController {
+        pub fn new() -> Self {
+            Self {
+                calls: Mutex::new(Vec::new()),
+                active: Mutex::new(std::collections::HashSet::new()),
+                start_result: Mutex::new(Ok(())),
+            }
+        }
+
+        pub fn with_start_error(self, error: &str) -> Self {
+            *self.start_result.lock().unwrap() = Err(error.to_string());
+            self
+        }
+
+        pub fn take_calls(&self) -> Vec<MicrophoneCall> {
+            self.calls.lock().unwrap().drain(..).collect()
+        }
+    }
+
+    #[async_trait]
+    impl MicrophoneController for MockMicrophoneController {
+        async fn start(&self, params: MicrophoneSessionParams) -> Result<(), String> {
+            self.calls.lock().unwrap().push(MicrophoneCall::Start {
+                device_id: params.device_id.clone(),
+                mode: params.mode,
+                generation: params.session_generation.0,
+            });
+            let result = self.start_result.lock().unwrap().clone();
+            if result.is_ok() {
+                self.active.lock().unwrap().insert(params.device_id);
+            }
+            result
+        }
+
+        async fn stop(&self, device_id: &DeviceId) -> Result<(), String> {
+            self.calls.lock().unwrap().push(MicrophoneCall::Stop {
+                device_id: device_id.clone(),
+            });
+            self.active.lock().unwrap().remove(device_id);
+            Ok(())
+        }
+
+        async fn stop_all(&self) -> Result<(), String> {
+            self.calls.lock().unwrap().push(MicrophoneCall::StopAll);
+            self.active.lock().unwrap().clear();
+            Ok(())
+        }
+
+        fn is_active(&self, device_id: &DeviceId) -> bool {
+            self.active.lock().unwrap().contains(device_id)
         }
     }
 

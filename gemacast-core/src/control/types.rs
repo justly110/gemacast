@@ -2,12 +2,23 @@ use serde::{Deserialize, Serialize};
 
 use crate::domain::types::{AudioSource, ConnectionMode, DeviceId, JitterConfig, NetworkLink};
 
+/// Direction of an audio session between the phone and the PC.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum StreamDirection {
+    #[default]
+    PcToPhone,
+    PhoneToPc,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ConnectReq {
     pub device_id: DeviceId,
     pub device_name: String,
     pub mode: ConnectionMode,
+    #[serde(default)]
+    pub direction: StreamDirection,
     pub jitter_config: JitterConfig,
     #[serde(default = "default_bitrate")]
     pub bitrate: Option<i32>,
@@ -175,6 +186,29 @@ mod tests {
                 Some(128_000),
                 "Expected default bitrate of 128000"
             );
+            assert_eq!(req.direction, StreamDirection::PcToPhone);
+        }
+
+        #[test]
+        fn direction_wire_values_should_be_camel_case_and_defaulted() {
+            let mut value: serde_json::Value = serde_json::from_str(
+                r#"{"deviceId":"d1","deviceName":"Phone","mode":"wifi","jitterConfig":{"minDepthMs":0,"comfortCapMs":0,"peakDecayHalflifeMs":1000,"resumeThresholdPct":0.0}}"#,
+            )
+            .unwrap();
+            let legacy: ConnectReq = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(legacy.direction, StreamDirection::PcToPhone);
+
+            value["direction"] = serde_json::json!("phoneToPc");
+            let reverse: ConnectReq = serde_json::from_value(value.clone()).unwrap();
+            assert_eq!(reverse.direction, StreamDirection::PhoneToPc);
+            assert_eq!(
+                serde_json::to_value(StreamDirection::PhoneToPc).unwrap(),
+                serde_json::json!("phoneToPc")
+            );
+            assert_eq!(
+                serde_json::to_value(StreamDirection::PcToPhone).unwrap(),
+                serde_json::json!("pcToPhone")
+            );
         }
 
         #[test]
@@ -183,6 +217,7 @@ mod tests {
                 device_id: DeviceId("dev_1".to_string()),
                 device_name: "Test".to_string(),
                 mode: ConnectionMode::Adb,
+                direction: StreamDirection::PhoneToPc,
                 jitter_config: JitterConfig::default(),
                 bitrate: Some(256_000),
                 source: Some(AudioSource::Process {
@@ -197,6 +232,7 @@ mod tests {
             let parsed: ConnectReq = serde_json::from_str(&json).unwrap();
             assert_eq!(parsed.device_id, req.device_id);
             assert_eq!(parsed.bitrate, Some(256_000));
+            assert_eq!(parsed.direction, StreamDirection::PhoneToPc);
             assert!(matches!(
                 parsed.source,
                 Some(AudioSource::Process { pid: 42, .. })

@@ -69,3 +69,37 @@ pub struct ResumeParams {
     pub device_id: DeviceId,
     pub device_name: String,
 }
+
+/// Parameters for the phone's microphone-to-PC reverse audio session.
+#[derive(Debug, Clone)]
+pub struct MicrophoneConnectParams {
+    pub ip: String,
+    pub device_id: DeviceId,
+    pub device_name: String,
+    pub mode: ConnectionMode,
+    pub phone_network_link: Option<NetworkLink>,
+}
+
+/// Credentials and endpoint needed to start phone microphone capture.
+#[derive(Debug, Clone)]
+pub struct MicrophoneSessionParams {
+    pub target_ip: IpAddr,
+    pub mode: ConnectionMode,
+    pub device_id: DeviceId,
+    pub device_name: String,
+    pub session_token: String,
+    pub session_generation: SessionGeneration,
+}
+
+/// Snapshot of the phone microphone session, serialized to the frontend.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct MicrophoneSessionStatus {
+    pub active: bool,
+    pub muted: bool,
+    pub input_level: f32,
+    pub device_id: Option<String>,
+    pub device_name: Option<String>,
+    pub mode: Option<ConnectionMode>,
+    pub ip: Option<String>,
+}

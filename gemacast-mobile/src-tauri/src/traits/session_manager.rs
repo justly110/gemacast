@@ -1,6 +1,23 @@
-use crate::traits::types::{SessionInfo, SessionParams};
+use crate::traits::types::{MicrophoneSessionParams, MicrophoneSessionStatus, SessionInfo, SessionParams};
 use async_trait::async_trait;
 use gemacast_core::domain::types::JitterConfig;
+
+/// A running phone microphone capture + Opus/UDP/ADB transmitter.
+pub trait MicrophoneCaptureBackend: Send + Sync {
+    fn stop(&self);
+    fn set_muted(&self, muted: bool);
+    fn is_muted(&self) -> bool;
+    fn input_level(&self) -> f32;
+    fn is_active(&self) -> bool;
+}
+
+/// Creates [`MicrophoneCaptureBackend`] instances from core capture config.
+pub trait MicrophoneCaptureFactory: Send + Sync {
+    fn start(
+        &self,
+        config: gemacast_core::stream::mic::MicrophoneCaptureConfig,
+    ) -> Result<Box<dyn MicrophoneCaptureBackend>, String>;
+}
 
 /// Manages the lifecycle of audio playback sessions and WebSocket clients.
 ///
@@ -37,6 +54,10 @@ pub trait SessionManager: Send + Sync {
     /// Get a snapshot of the active session's metadata.
     async fn session_info(&self) -> Option<SessionInfo>;
 
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        None
+    }
+
     /// Update the stored bitrate on the active session.
     async fn update_bitrate(&self, bitrate: Option<i32>);
 
@@ -48,4 +69,16 @@ pub trait SessionManager: Send + Sync {
 
     /// Abort the tracked WebSocket client task.
     async fn stop_ws_client(&self);
+
+    /// Start phone microphone capture and keep the PC session alive.
+    async fn start_microphone_session(&self, params: MicrophoneSessionParams) -> Result<(), String>;
+
+    /// Stop phone microphone capture and its heartbeat task.
+    async fn stop_microphone_session(&self);
+
+    /// Mute or unmute the active microphone capture.
+    async fn set_microphone_muted(&self, muted: bool) -> Result<(), String>;
+
+    /// Snapshot of the active microphone session.
+    async fn microphone_session_status(&self) -> MicrophoneSessionStatus;
 }

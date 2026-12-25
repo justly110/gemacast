@@ -13,6 +13,8 @@ import {
 } from './use-connection';
 import { updateAudioActive, startPlayback, stopPlayback } from './use-audio';
 import { GemaCastError } from '../core/error';
+import { tauriBridge } from '../core/tauri-bridge';
+import { swallow } from '../core/background-errors';
 import type { DiscoveredStreamer } from '../core/types';
 
 export function useTauriEvents() {
@@ -110,6 +112,7 @@ export function useTauriEvents() {
       listen<string>('service-command', async (event) => {
         const cmd = event.payload;
         if (cmd === 'DISCONNECT') {
+          await tauriBridge.stopMicrophoneToPc().catch(swallow);
           await disconnect(true);
         } else if (cmd === 'STOP_STREAM') {
           await stopPlayback();

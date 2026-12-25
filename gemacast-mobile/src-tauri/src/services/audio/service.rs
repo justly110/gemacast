@@ -8,7 +8,8 @@ use gemacast_core::domain::types::{AudioSource, ConnectionMode, DeviceId, Jitter
 
 use crate::services::audio::volume::VolumeMix;
 use crate::traits::{
-    ConnectParams, FrontendNotifier, PlatformService, PlaybackState, ResumeParams, SessionManager,
+    ConnectParams, FrontendNotifier, MicrophoneConnectParams, MicrophoneSessionParams,
+    MicrophoneSessionStatus, PlatformService, PlaybackState, ResumeParams, SessionManager,
     SessionParams, StreamerControlClientFactory,
 };
 
@@ -37,6 +38,7 @@ pub struct AudioService {
     pub notifier: Arc<dyn FrontendNotifier>,
     pub platform: Arc<dyn PlatformService>,
     pub is_streaming: Arc<AtomicBool>,
+    pub is_microphone_active: Arc<AtomicBool>,
     pub cached_link_pair: std::sync::Mutex<Option<LinkPair>>,
     pub recovery_task: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
     pub volume_mix: Arc<std::sync::Mutex<VolumeMix>>,
@@ -107,6 +109,7 @@ impl AudioService {
             params.jitter_config.comfort_cap_ms,
         );
         self.stop_link_recovery();
+        let _ = self.stop_microphone_to_pc().await;
 
         let ip_addr: IpAddr = params
             .ip
@@ -120,6 +123,7 @@ impl AudioService {
                 device_name: params.device_name.clone(),
                 source: None,
                 mode: params.mode,
+                direction: gemacast_core::control::types::StreamDirection::PcToPhone,
                 jitter_config: params.jitter_config.clone(),
                 bitrate: params.bitrate,
                 network_link: params.phone_network_link,
@@ -204,6 +208,7 @@ impl AudioService {
         let client = self.client_factory.create(ip);
         let _ = client.disconnect(device_id).await;
 
+        self.stop_local_microphone().await;
         self.session.stop_session().await;
 
         *self.cached_link_pair.lock().unwrap() = None;
@@ -240,6 +245,7 @@ impl AudioService {
     pub async fn kill_playback(&self) -> Result<(), String> {
         tracing::warn!("[AudioService] Kill playback (forced teardown)");
         self.stop_link_recovery();
+        self.stop_local_microphone().await;
         self.session.stop_session().await;
 
         *self.cached_link_pair.lock().unwrap() = None;
@@ -255,6 +261,156 @@ impl AudioService {
         self.is_streaming.store(false, Ordering::Relaxed);
         self.platform.set_streaming_flag(false);
         self.platform.sync_service(PlaybackState::Stopped, false);
+    }
+
+    /// Stop capture and the microphone foreground service without sending an
+    /// HTTP disconnect (used when the PC side is already being torn down).
+    async fn stop_local_microphone(&self) {
+        if self.is_microphone_active.load(Ordering::Relaxed)
+            || self.session.microphone_session_status().await.active
+        {
+            self.session.stop_microphone_session().await;
+            if let Err(error) = self.platform.sync_microphone_service(false) {
+                tracing::warn!("[AudioService] Failed to stop microphone service: {error}");
+            }
+            self.is_microphone_active.store(false, Ordering::Relaxed);
+            self.platform.set_streaming_flag(false);
+        }
+    }
+
+    /// Start the reverse audio path: phone microphone -> PC virtual input.
+    pub async fn start_microphone_to_pc(
+        &self,
+        params: MicrophoneConnectParams,
+    ) -> Result<(), String> {
+        let ip_addr: IpAddr = params
+            .ip
+            .parse()
+            .map_err(|e: std::net::AddrParseError| e.to_string())?;
+
+        // Permission must be granted before any HTTP connect or capture starts.
+        self.platform.request_microphone_permission()?;
+
+        if self.is_microphone_active.load(Ordering::Relaxed)
+            || self.session.microphone_session_status().await.active
+        {
+            self.stop_microphone_to_pc().await?;
+        }
+
+        if self.session.session_info().await.is_some() {
+            self.session.stop_session().await;
+            self.is_streaming.store(false, Ordering::Relaxed);
+            self.platform.set_streaming_flag(false);
+            self.platform.sync_service(PlaybackState::Stopped, false);
+        }
+
+        let client = self.client_factory.create(ip_addr);
+        let response = client
+            .connect(ConnectReq {
+                device_id: params.device_id.clone(),
+                device_name: params.device_name.clone(),
+                mode: params.mode,
+                direction: gemacast_core::control::types::StreamDirection::PhoneToPc,
+                jitter_config: JitterConfig::default(),
+                bitrate: Some(64_000),
+                source: None,
+                network_link: params.phone_network_link,
+                pending_request_id: None,
+                device_auth: None,
+            })
+            .await?;
+
+        let (Some(session_token), Some(session_generation)) =
+            (response.session_token, response.session_generation)
+        else {
+            let _ = client.disconnect(params.device_id.clone()).await;
+            return Err("PC 未返回麦克风会话凭据，请重试".to_string());
+        };
+
+        // Android 14+ forbids starting a microphone foreground service from
+        // the background; start FGS before Oboe capture so a refusal never
+        // leaves an open input stream.
+        if let Err(error) = self.platform.sync_microphone_service(true) {
+            let _ = client.disconnect(params.device_id.clone()).await;
+            return Err(error);
+        }
+
+        if let Err(error) = self
+            .session
+            .start_microphone_session(MicrophoneSessionParams {
+                target_ip: ip_addr,
+                mode: params.mode,
+                device_id: params.device_id.clone(),
+                device_name: params.device_name,
+                session_token,
+                session_generation,
+            })
+            .await
+        {
+            if let Err(stop_error) = self.platform.sync_microphone_service(false) {
+                tracing::warn!(
+                    "[AudioService] Failed to stop microphone service after capture failure: {stop_error}"
+                );
+            }
+            let _ = client.disconnect(params.device_id.clone()).await;
+            return Err(error);
+        }
+
+        self.is_microphone_active.store(true, Ordering::Relaxed);
+        self.platform.set_streaming_flag(true);
+        Ok(())
+    }
+
+    pub async fn stop_microphone_to_pc(&self) -> Result<(), String> {
+        let status = self.session.microphone_session_status().await;
+        if let (Some(ip), Some(device_id)) = (status.ip, status.device_id)
+            && let Ok(ip_addr) = ip.parse::<IpAddr>()
+        {
+            let client = self.client_factory.create(ip_addr);
+            if let Err(error) = client.disconnect(DeviceId(device_id)).await {
+                tracing::warn!("[AudioService] Failed to disconnect microphone session on PC: {error}");
+            }
+        }
+
+        self.session.stop_microphone_session().await;
+        if let Err(error) = self.platform.sync_microphone_service(false) {
+            tracing::warn!("[AudioService] Failed to stop microphone service: {error}");
+        }
+        self.is_microphone_active.store(false, Ordering::Relaxed);
+        self.platform.set_streaming_flag(false);
+        Ok(())
+    }
+
+    pub async fn set_microphone_muted(&self, muted: bool) -> Result<(), String> {
+        self.session.set_microphone_muted(muted).await
+    }
+
+    pub async fn microphone_status(&self) -> MicrophoneSessionStatus {
+        self.session.microphone_session_status().await
+    }
+
+    #[cfg(not(target_os = "android"))]
+    pub fn microphone_status_blocking(&self) -> MicrophoneSessionStatus {
+        let mut status = MicrophoneSessionStatus {
+            active: self.is_microphone_active.load(Ordering::Relaxed),
+            ..MicrophoneSessionStatus::default()
+        };
+        if let Some(session) = self
+            .session
+            .as_any()
+            .and_then(|s| s.downcast_ref::<crate::adapters::TokioSessionManager>())
+        {
+            status = session.microphone_status_snapshot();
+        }
+        status
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn microphone_status_blocking(&self) -> MicrophoneSessionStatus {
+        MicrophoneSessionStatus {
+            active: self.is_microphone_active.load(Ordering::Relaxed),
+            ..MicrophoneSessionStatus::default()
+        }
     }
 
     pub fn start_link_recovery(&self, ip: IpAddr, device_id: DeviceId) {
@@ -571,6 +727,7 @@ mod tests {
             notifier,
             platform,
             is_streaming: Arc::new(AtomicBool::new(false)),
+            is_microphone_active: Arc::new(AtomicBool::new(false)),
             cached_link_pair: std::sync::Mutex::new(None),
             recovery_task: std::sync::Mutex::new(None),
             volume_mix: Arc::new(std::sync::Mutex::new(VolumeMix::default())),
@@ -600,10 +757,12 @@ mod tests {
 
         let client_calls = client.take_calls();
         assert_eq!(client_calls.len(), 1);
-        assert!(matches!(
-            &client_calls[0],
-            ControlClientCall::Connect { device_id } if device_id.0 == "phone-1"
-        ));
+        assert!(
+            matches!(
+                &client_calls[0],
+                ControlClientCall::Connect { device_id, .. } if device_id.0 == "phone-1"
+            )
+        );
 
         let session_calls = session.take_calls();
         assert!(
@@ -1383,6 +1542,253 @@ mod tests {
             service.set_volume(0.6).await.unwrap();
 
             assert_eq!(volumes(&session.take_calls()), vec![0.3]);
+        }
+    }
+
+    mod microphone {
+        use super::*;
+        use gemacast_core::control::types::StreamDirection;
+
+        fn mic_params() -> MicrophoneConnectParams {
+            MicrophoneConnectParams {
+                ip: "192.168.1.5".to_string(),
+                device_id: DeviceId("phone-1".into()),
+                device_name: "My Phone".into(),
+                mode: ConnectionMode::Wifi,
+                phone_network_link: None,
+            }
+        }
+
+        fn make_mic_service(
+            permission_error: Option<&str>,
+            service_error: Option<&str>,
+            capture_error: Option<&str>,
+            with_credentials: bool,
+        ) -> (
+            Arc<MockSessionManager>,
+            Arc<MockStreamerControlClient>,
+            Arc<MockPlatformService>,
+            AudioService,
+        ) {
+            let session = Arc::new(MockSessionManager::new());
+            if let Some(error) = capture_error {
+                session.set_microphone_start_error(Some(error));
+            }
+            let client = Arc::new(MockStreamerControlClient::new());
+            if with_credentials {
+                client.set_session_credentials(Some(("mic-token", 42)));
+            }
+            let platform = Arc::new(MockPlatformService::new());
+            if let Some(error) = permission_error {
+                platform.set_microphone_permission_error(Some(error));
+            }
+            if let Some(error) = service_error {
+                platform.set_microphone_service_error(Some(error));
+            }
+            let service = make_service(session.clone(), client.clone(), platform.clone());
+            (session, client, platform, service)
+        }
+
+        #[tokio::test]
+        async fn denied_permission_never_connects_or_starts_capture() {
+            let (session, client, platform, service) = make_mic_service(
+                Some("麦克风权限被拒绝"),
+                None,
+                None,
+                true,
+            );
+
+            let error = service
+                .start_microphone_to_pc(mic_params())
+                .await
+                .expect_err("permission denial must fail");
+            assert!(error.contains("麦克风权限"));
+
+            assert!(
+                !client
+                    .take_calls()
+                    .iter()
+                    .any(|c| matches!(c, ControlClientCall::Connect { .. }))
+            );
+            assert!(
+                !session
+                    .take_calls()
+                    .iter()
+                    .any(|c| matches!(c, SessionCall::StartMicrophoneSession))
+            );
+            assert!(
+                !platform
+                    .take_calls()
+                    .iter()
+                    .any(|c| matches!(c, PlatformCall::SyncMicrophoneService { active: true }))
+            );
+            assert!(!service.is_microphone_active.load(Ordering::Relaxed));
+            assert!(!service.microphone_status().await.active);
+        }
+
+        #[tokio::test]
+        async fn successful_start_uses_phone_to_pc_direction_and_starts_fgs_before_capture() {
+            let (session, client, platform, service) = make_mic_service(None, None, None, true);
+
+            service.start_microphone_to_pc(mic_params()).await.unwrap();
+
+            let client_calls = client.take_calls();
+            assert_eq!(client_calls.len(), 1);
+            assert!(matches!(
+                &client_calls[0],
+                ControlClientCall::Connect {
+                    device_id,
+                    direction: StreamDirection::PhoneToPc,
+                } if device_id.0 == "phone-1"
+            ));
+
+            let platform_calls = platform.take_calls();
+            let permission_idx = platform_calls
+                .iter()
+                .position(|c| matches!(c, PlatformCall::RequestMicrophonePermission))
+                .expect("permission requested");
+            let fgs_idx = platform_calls
+                .iter()
+                .position(|c| matches!(c, PlatformCall::SyncMicrophoneService { active: true }))
+                .expect("microphone FGS started");
+            assert!(permission_idx < fgs_idx);
+
+            let session_calls = session.take_calls();
+            assert!(
+                session_calls
+                    .iter()
+                    .any(|c| matches!(c, SessionCall::StartMicrophoneSession))
+            );
+            let params = session.microphone_session_params().unwrap();
+            assert_eq!(params.session_token, "mic-token");
+            assert_eq!(params.session_generation.0, 42);
+            assert!(!service.is_streaming.load(Ordering::Relaxed));
+            assert!(service.is_microphone_active.load(Ordering::Relaxed));
+            assert!(service.microphone_status().await.active);
+        }
+
+        #[tokio::test]
+        async fn fgs_failure_disconnects_pc_and_never_starts_capture() {
+            let (session, client, platform, service) =
+                make_mic_service(None, Some("Android 14 后台限制"), None, true);
+
+            let error = service
+                .start_microphone_to_pc(mic_params())
+                .await
+                .expect_err("FGS failure must abort microphone start");
+            assert!(error.contains("Android 14"));
+
+            let client_calls = client.take_calls();
+            assert!(matches!(
+                &client_calls[..],
+                [
+                    ControlClientCall::Connect { .. },
+                    ControlClientCall::Disconnect { device_id }
+                ] if device_id.0 == "phone-1"
+            ));
+            assert!(
+                !session
+                    .take_calls()
+                    .iter()
+                    .any(|c| matches!(c, SessionCall::StartMicrophoneSession))
+            );
+            assert!(!service.is_microphone_active.load(Ordering::Relaxed));
+        }
+
+        #[tokio::test]
+        async fn capture_failure_rolls_back_fgs_and_disconnects_pc() {
+            let (session, client, platform, service) =
+                make_mic_service(None, None, Some("Oboe unavailable"), true);
+
+            let error = service
+                .start_microphone_to_pc(mic_params())
+                .await
+                .expect_err("capture failure must abort microphone start");
+            assert!(error.contains("Oboe"));
+
+            let platform_calls = platform.take_calls();
+            assert_eq!(
+                platform_calls
+                    .iter()
+                    .filter(|c| matches!(c, PlatformCall::SyncMicrophoneService { .. }))
+                    .collect::<Vec<_>>(),
+                vec![
+                    &PlatformCall::SyncMicrophoneService { active: true },
+                    &PlatformCall::SyncMicrophoneService { active: false },
+                ]
+            );
+            assert!(
+                client
+                    .take_calls()
+                    .iter()
+                    .any(|c| matches!(c, ControlClientCall::Disconnect { .. }))
+            );
+            assert!(session.microphone_session_params().is_none());
+            assert!(!service.is_microphone_active.load(Ordering::Relaxed));
+        }
+
+        #[tokio::test]
+        async fn mute_and_stop_release_microphone_and_followup_paths_work() {
+            let (session, client, platform, service) = make_mic_service(None, None, None, true);
+
+            service.start_microphone_to_pc(mic_params()).await.unwrap();
+            service.set_microphone_muted(true).await.unwrap();
+            assert!(service.microphone_status().await.muted);
+
+            let status_before_stop = service.microphone_status().await;
+            assert_eq!(status_before_stop.device_id.as_deref(), Some("phone-1"));
+            assert_eq!(status_before_stop.ip.as_deref(), Some("192.168.1.5"));
+
+            service.stop_microphone_to_pc().await.unwrap();
+
+            assert!(!service.is_microphone_active.load(Ordering::Relaxed));
+            assert!(!service.microphone_status().await.active);
+            assert!(platform
+                .take_calls()
+                .contains(&PlatformCall::SyncMicrophoneService { active: false }));
+            assert!(client
+                .take_calls()
+                .iter()
+                .any(|c| matches!(c, ControlClientCall::Disconnect { device_id } if device_id.0 == "phone-1")));
+
+            // Stopping again and switching to playback / disconnect must be safe.
+            service.stop_microphone_to_pc().await.unwrap();
+            service
+                .disconnect_from_streamer("192.168.1.5".parse().unwrap(), DeviceId("phone-1".into()))
+                .await
+                .unwrap();
+            assert!(!session.take_calls().is_empty() || !client.take_calls().is_empty());
+        }
+
+        #[tokio::test]
+        async fn starting_playback_stops_an_active_microphone_session() {
+            let (session, client, platform, service) = make_mic_service(None, None, None, true);
+
+            service.start_microphone_to_pc(mic_params()).await.unwrap();
+            service
+                .connect_to_streamer(ConnectParams {
+                    ip: "192.168.1.5".to_string(),
+                    device_id: DeviceId("phone-1".into()),
+                    device_name: "My Phone".into(),
+                    mode: ConnectionMode::Wifi,
+                    exclusive_mode: false,
+                    jitter_config: JitterConfig::default(),
+                    bitrate: None,
+                    phone_network_link: None,
+                })
+                .await
+                .unwrap();
+
+            assert!(!service.is_microphone_active.load(Ordering::Relaxed));
+            assert!(service.is_streaming.load(Ordering::Relaxed));
+            assert!(session.microphone_session_params().is_none());
+            assert!(platform
+                .take_calls()
+                .contains(&PlatformCall::SyncMicrophoneService { active: false }));
+            assert!(client
+                .take_calls()
+                .iter()
+                .any(|c| matches!(c, ControlClientCall::Disconnect { .. })));
         }
     }
 }

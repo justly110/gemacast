@@ -29,6 +29,8 @@ pub enum ControlCommand {
     Connect {
         device_id: DeviceId,
         device_name: String,
+        direction: crate::control::types::StreamDirection,
+        mode: crate::domain::types::ConnectionMode,
         source: Option<AudioSource>,
         remote_addr: SocketAddr,
         bitrate: Option<i32>,
@@ -366,6 +368,8 @@ async fn handle_connect<P: ProcessLister + 'static>(
         .send(ControlCommand::Connect {
             device_id: req.device_id,
             device_name: req.device_name,
+            direction: req.direction,
+            mode: req.mode,
             source: req.source.clone(),
             remote_addr: addr,
             bitrate: req.bitrate,
@@ -717,6 +721,7 @@ mod tests {
             bitrate: None,
             jitter_config: crate::domain::types::JitterConfig::default(),
             mode: crate::domain::types::ConnectionMode::Wifi,
+            direction: crate::control::types::StreamDirection::PcToPhone,
             network_link: None,
             pending_request_id: None,
             device_auth: None,
@@ -767,6 +772,58 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn connect_endpoint_should_propagate_phone_to_pc_direction() {
+        let (base_url, mut command_rx, _) = spawn_test_server().await;
+        let client = reqwest::Client::new();
+        let mut req_body = serde_json::json!({
+            "deviceId": "mic-phone",
+            "deviceName": "Mic Phone",
+            "mode": "wifi",
+            "direction": "phoneToPc",
+            "jitterConfig": crate::domain::types::JitterConfig::default()
+        });
+        req_body["bitrate"] = serde_json::json!(64000);
+
+        let request_task = tokio::spawn(async move {
+            client
+                .post(format!("{}/connect", base_url))
+                .json(&req_body)
+                .send()
+                .await
+                .unwrap()
+        });
+
+        match command_rx.recv().await.unwrap() {
+            ControlCommand::Connect {
+                direction,
+                mode,
+                response_tx,
+                ..
+            } => {
+                assert_eq!(direction, crate::control::types::StreamDirection::PhoneToPc);
+                assert_eq!(mode, crate::domain::types::ConnectionMode::Wifi);
+                let _ = response_tx.send(Ok(PresenceResponse {
+                    device_id: DeviceId("test-streamer".into()),
+                    streamer_name: "Test Streamer".into(),
+                    is_offline: false,
+                    pc_network_link: None,
+                    device_registered: Some(true),
+                    session_token: Some("token".into()),
+                    session_generation: Some(crate::control::SessionGeneration(1)),
+                    pending_request_id: None,
+                    device_auth_challenge: None,
+                    pc_certificate_fingerprint: None,
+                    pc_output_volume: None,
+                }));
+            }
+            _ => panic!("Expected ControlCommand::Connect"),
+        }
+
+        let response = request_task.await.unwrap();
+        assert!(response.status().is_success());
+    }
+
+    #[tokio::test]
     async fn connect_endpoint_should_return_accepted_for_pending_approval() {
         let (base_url, mut command_rx, _) = spawn_test_server().await;
         let client = reqwest::Client::new();
@@ -777,6 +834,7 @@ mod tests {
             bitrate: Some(128000),
             jitter_config: crate::domain::types::JitterConfig::default(),
             mode: crate::domain::types::ConnectionMode::Wifi,
+            direction: crate::control::types::StreamDirection::PcToPhone,
             network_link: None,
             pending_request_id: None,
             device_auth: None,
@@ -906,6 +964,7 @@ mod tests {
             bitrate: None,
             jitter_config: crate::domain::types::JitterConfig::default(),
             mode: crate::domain::types::ConnectionMode::Wifi,
+            direction: crate::control::types::StreamDirection::PcToPhone,
             network_link: None,
             pending_request_id: None,
             device_auth: None,

@@ -29,7 +29,7 @@
 最低要求：Windows 10 版本 2004 或更高。
 
 1. 从 [Releases](https://github.com/justly110/gemacast/releases/latest) 下载 `.msi` 安装包或 `.zip` 压缩包。
-2. 运行安装程序。它会自动创建 Windows 防火墙规则，放行 UDP 23555-23556 与 TCP 23559 端口。
+2. 运行安装程序。它会自动创建 Windows 防火墙规则，放行 UDP 23555-23556、UDP 23560 与 TCP 23559 端口。
 3. 从开始菜单或系统托盘启动 Gemacast。
 
 ### Linux
@@ -79,6 +79,7 @@ xattr -d com.apple.quarantine /Applications/Gemacast.app
 | 功能 | 说明 |
 |---|---|
 | 音频捕获 | 捕获整个桌面音频，或仅捕获单个应用的音频 |
+| 手机作为麦克风 | 安卓手机采集麦克风并向电脑传输（首版 Windows 电脑端需自行安装 [VB-CABLE](https://vb-audio.com/Cable/)，目标端点名为 `CABLE Input`；与同一手机的电脑音箱下行流互斥） |
 | 编码格式 | Opus LowDelay/CELT，10-512 kbps；或 48 kHz 立体声未压缩 PCM |
 | 多设备 | 同时推流到多台安卓设备，各自独立设置 |
 | 安全配对 | TLS 控制通道，配合 ECDSA P-256 设备认证与 6 位配对码 |
@@ -86,21 +87,22 @@ xattr -d com.apple.quarantine /Applications/Gemacast.app
 
 ## 防火墙
 
-Gemacast 在电脑上使用三个入站端口。在 Wi-Fi 与 USB 网络共享场景下，这三个端口都必须能从手机所在的网络访问。
+Gemacast 在电脑上使用四个入站端口。在 Wi-Fi 与 USB 网络共享场景下，这些端口都必须能从手机所在的网络访问。
 
-| 端口  | 协议 | 用途              |
-|-------|------|-------------------|
-| 23555 | UDP  | 设备发现          |
-| 23556 | UDP  | 音频流            |
-| 23559 | TCP  | TLS 控制（HTTPS） |
+| 端口  | 协议 | 用途                 |
+|-------|------|----------------------|
+| 23555 | UDP  | 设备发现             |
+| 23556 | UDP  | 音频流（电脑 → 手机） |
+| 23560 | UDP  | 手机麦克风音频（手机 → 电脑） |
+| 23559 | TCP  | TLS 控制（HTTPS）    |
 
-ADB 连接（TCP 23557、23558）通过 `adb reverse` 走回环地址，无需防火墙规则。
+ADB 连接（TCP 23557、23558、23561）通过 `adb reverse` 走回环地址，无需防火墙规则。
 
 **Windows**：MSI 安装程序会自动创建规则。便携版需要手动在 Windows 防火墙中放行这些端口。
 
 **Linux（ufw）**：
 ```bash
-sudo ufw allow 23555,23556/udp
+sudo ufw allow 23555,23556,23560/udp
 sudo ufw allow 23559/tcp
 ```
 
@@ -211,7 +213,7 @@ keystore 与口令必须长期保存并备份。**丢了它们等于永久失去
 <summary><b>手机找不到我的电脑</b></summary>
 <br/>
 
-两台设备必须处于同一网络，所以访客 Wi-Fi 或 VPN 即使在信号满格时也会隐藏你的电脑。防火墙必须放行 Gemacast，即 UDP 23555（设备发现）、UDP 23556（音频流）与 TCP 23559（控制通道）。Windows 只会在首次启动时询问一次，如果你关掉了那个弹窗，端口就会一直保持封锁状态。
+两台设备必须处于同一网络，所以访客 Wi-Fi 或 VPN 即使在信号满格时也会隐藏你的电脑。防火墙必须放行 Gemacast，即 UDP 23555（设备发现）、UDP 23556（音频流）、UDP 23560（手机麦克风）与 TCP 23559（控制通道）。Windows 只会在首次启动时询问一次，如果你关掉了那个弹窗，端口就会一直保持封锁状态。
 
 </details>
 

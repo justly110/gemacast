@@ -7,8 +7,10 @@
 
 pub mod audio;
 pub mod device;
+pub mod microphone;
 pub mod tray;
 
 pub use audio::ChannelAudioController;
 pub use device::MultiTransportDeviceNotifier;
+pub use microphone::MicrophoneControllerAdapter;
 pub use tray::EventLoopTrayNotifier;

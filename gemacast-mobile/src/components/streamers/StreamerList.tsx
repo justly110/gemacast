@@ -1,6 +1,9 @@
+import { useEffect, useState } from 'react';
+import { Mic } from 'lucide-react';
 import { useAppStore } from '../../stores/app-store';
-import { Status } from '../../core/types';
-import type { AudioSource, DiscoveredStreamer } from '../../core/types';
+import { ConnectionMode, Status } from '../../core/types';
+import type { AudioSource, DiscoveredStreamer, MicrophoneStatus } from '../../core/types';
+import { tauriBridge } from '../../core/tauri-bridge';
 import { connectToStreamer, disconnect, changeAudioSource } from '../../hooks/use-connection';
 import { refreshStreamers } from '../../hooks/use-discovery';
 import { startPlayback, stopPlayback } from '../../hooks/use-audio';
@@ -10,6 +13,24 @@ import { EmptyState } from './EmptyState';
 import { PullToRefreshIndicator } from './PullToRefreshIndicator';
 
 const PULL_THRESHOLD = 64;
+
+const INACTIVE_MIC_STATUS: MicrophoneStatus = {
+  active: false,
+  muted: false,
+  inputLevel: 0,
+  deviceId: null,
+  deviceName: null,
+  mode: null,
+  ip: null,
+};
+
+function isMicrophoneStatus(value: unknown): value is MicrophoneStatus {
+  return typeof value === 'object' && value !== null && 'active' in value && typeof value.active === 'boolean';
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
 
 export function StreamerList() {
   const streamers = useAppStore((s) => s.discoveredStreamers);
@@ -21,6 +42,40 @@ export function StreamerList() {
   const processList = useAppStore((s) => s.processList);
   const streamerCapabilities = useAppStore((s) => s.streamerCapabilities);
   const currentAudioSource = useAppStore((s) => s.currentAudioSource);
+
+  const [micStatus, setMicStatus] = useState<MicrophoneStatus>(INACTIVE_MIC_STATUS);
+  const [micBusy, setMicBusy] = useState(false);
+  const [micError, setMicError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    tauriBridge
+      .getMicrophoneStatus()
+      .then((current) => {
+        if (!cancelled && isMicrophoneStatus(current)) {
+          setMicStatus(current);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!micStatus.active) return;
+    const timer = setInterval(() => {
+      tauriBridge
+        .getMicrophoneStatus()
+        .then((current) => {
+          if (isMicrophoneStatus(current)) {
+            setMicStatus(current);
+          }
+        })
+        .catch(() => {});
+    }, 300);
+    return () => clearInterval(timer);
+  }, [micStatus.active]);
 
   const isListening = [
     Status.Listening,
@@ -56,6 +111,91 @@ export function StreamerList() {
     }
   };
 
+  const handlePlayPcSound = async (streamer: DiscoveredStreamer, isConnected: boolean) => {
+    if (micBusy) return;
+    if (micStatus.active) {
+      setMicBusy(true);
+      let stopError: string | null = null;
+      try {
+        await tauriBridge.stopMicrophoneToPc();
+        setMicStatus(INACTIVE_MIC_STATUS);
+      } catch (e) {
+        stopError = errorMessage(e);
+      } finally {
+        setMicBusy(false);
+      }
+      setMicError(stopError);
+    }
+    await handleToggle(streamer, isConnected);
+  };
+
+  const handleStartMicrophone = async (streamer: DiscoveredStreamer) => {
+    if (micBusy) return;
+    setMicBusy(true);
+    setMicError(null);
+    try {
+      const ip = streamer.addr.split(':')[0];
+      const mode = streamer.addr.startsWith('127.0.0.1')
+        ? ConnectionMode.Adb
+        : useAppStore.getState().settings.mode;
+      if (useAppStore.getState().connectedStreamer) {
+        await disconnect();
+      }
+      const deviceInfo = useAppStore.getState().deviceInfo;
+      await tauriBridge.startMicrophoneToPc({
+        ip,
+        deviceId: deviceInfo.deviceId,
+        deviceName: deviceInfo.deviceName,
+        mode,
+      });
+      const current = await tauriBridge.getMicrophoneStatus().catch(() => null);
+      if (isMicrophoneStatus(current)) {
+        setMicStatus(current);
+      } else {
+        setMicStatus({
+          active: true,
+          muted: false,
+          inputLevel: 0,
+          deviceId: null,
+          deviceName: streamer.deviceName,
+          mode,
+          ip,
+        });
+      }
+    } catch (e) {
+      setMicStatus(INACTIVE_MIC_STATUS);
+      setMicError(errorMessage(e));
+    } finally {
+      setMicBusy(false);
+    }
+  };
+
+  const handleToggleMicMute = async () => {
+    if (micBusy || !micStatus.active) return;
+    const nextMuted = !micStatus.muted;
+    setMicStatus((prev) => ({ ...prev, muted: nextMuted }));
+    try {
+      await tauriBridge.setMicrophoneMuted({ muted: nextMuted });
+    } catch (e) {
+      setMicStatus((prev) => ({ ...prev, muted: !nextMuted }));
+      setMicError(errorMessage(e));
+    }
+  };
+
+  const handleStopMicrophone = async () => {
+    if (micBusy) return;
+    setMicBusy(true);
+    try {
+      await tauriBridge.stopMicrophoneToPc();
+      setMicStatus(INACTIVE_MIC_STATUS);
+      setMicError(null);
+    } catch (e) {
+      setMicError(errorMessage(e));
+    } finally {
+      setMicBusy(false);
+    }
+  };
+
   const handlePlayPause = async () => {
     const currentStatus = useAppStore.getState().status;
     if (currentStatus === Status.Playing || currentStatus === Status.Connected) {
@@ -78,9 +218,74 @@ export function StreamerList() {
     threshold: PULL_THRESHOLD,
   });
 
+  const clampedLevel = Math.min(1, Math.max(0, micStatus.inputLevel || 0));
+
   return (
     <section className="relative flex-1 min-h-0 flex flex-col overflow-hidden">
       <PullToRefreshIndicator pull={pull} refreshing={refreshing} threshold={PULL_THRESHOLD} />
+
+      {micError && (
+        <div role="alert" className="surface-card mb-2 rounded-2xl px-4 py-2.5 text-xs font-medium text-destructive">
+          {micError}
+        </div>
+      )}
+
+      {micStatus.active && (
+        <div
+          role="region"
+          aria-label="手机麦克风状态"
+          className="surface-card relative mb-3 flex flex-col gap-3 rounded-3xl p-4.5 animate-[fade-in_250ms_ease-out]"
+        >
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-2xl border border-primary/35 bg-primary/15 text-primary backdrop-blur-md">
+                <Mic className="h-4 w-4" />
+              </span>
+              <div className="min-w-0">
+                <p className="truncate text-sm font-bold text-foreground">手机麦克风已连接</p>
+                <p className="truncate text-xs text-muted-foreground">
+                  {micStatus.deviceName ?? micStatus.ip ?? '电脑'} · {micStatus.mode ?? 'wifi'}
+                </p>
+              </div>
+            </div>
+            <span className="relative flex h-2 w-2 shrink-0" title="采集中">
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-status-ok opacity-75" />
+              <span className="relative inline-flex rounded-full h-2 w-2 bg-status-ok" />
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2.5">
+            <progress
+              aria-label="麦克风输入电平"
+              value={clampedLevel}
+              max={1}
+              className="h-2 flex-1 overflow-hidden rounded-full"
+            />
+            <span className="w-10 text-right text-xs font-mono font-semibold text-muted-foreground">
+              {Math.round(clampedLevel * 100)}%
+            </span>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              disabled={micBusy}
+              onClick={handleToggleMicMute}
+              className="inline-flex flex-1 items-center justify-center rounded-full border border-white/60 bg-white/50 px-3.5 py-2 text-xs font-semibold text-foreground backdrop-blur-md transition-all duration-200 hover:bg-primary/15 active:scale-[0.97] disabled:opacity-40 dark:border-white/15 dark:bg-white/[0.06]"
+            >
+              {micStatus.muted ? '取消静音' : '静音'}
+            </button>
+            <button
+              type="button"
+              disabled={micBusy}
+              onClick={handleStopMicrophone}
+              className="inline-flex flex-1 items-center justify-center rounded-full border border-destructive/40 bg-destructive/15 px-3.5 py-2 text-xs font-semibold text-destructive backdrop-blur-md transition-all duration-200 hover:bg-destructive hover:text-destructive-foreground active:scale-[0.97] disabled:opacity-40"
+            >
+              停止麦克风
+            </button>
+          </div>
+        </div>
+      )}
 
       <div
         ref={scrollRef}
@@ -118,6 +323,9 @@ export function StreamerList() {
                   onToggle={() => handleToggle(streamer, isConnected)}
                   onPlayPause={handlePlayPause}
                   onSourceChange={handleSourceChange}
+                  onPlayPcSound={() => handlePlayPcSound(streamer, isConnected)}
+                  onStartMicrophone={() => handleStartMicrophone(streamer)}
+                  microphoneBusy={micBusy}
                 />
               );
             })}

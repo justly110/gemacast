@@ -1,16 +1,52 @@
 import { describe, it, expect, beforeEach } from 'bun:test';
-import { render, screen, cleanup } from '@testing-library/react';
+import { fireEvent, render, screen, cleanup, waitFor } from '@testing-library/react';
 import { useAppStore } from '../../stores/app-store';
-import { Status } from '../../core/types';
+import { ConnectionMode, Status } from '../../core/types';
+import { invokeCalls, setupInvokeMock } from '../../__tests__/setup';
 import { StreamerList } from './StreamerList';
+
+const PC_STREAMER = {
+  deviceId: 'pc-1',
+  deviceName: 'My PC',
+  addr: '192.168.1.10:9000',
+  isOffline: false,
+};
+
+const INACTIVE_MIC_STATUS = {
+  active: false,
+  muted: false,
+  inputLevel: 0,
+  deviceId: null,
+  deviceName: null,
+  mode: null,
+  ip: null,
+};
+
+const ACTIVE_MIC_STATUS = {
+  active: true,
+  muted: false,
+  inputLevel: 0.5,
+  deviceId: 'phone-1',
+  deviceName: 'My PC',
+  mode: ConnectionMode.Wifi,
+  ip: '192.168.1.10',
+};
 
 beforeEach(() => {
   cleanup();
+  setupInvokeMock({
+    get_microphone_status: INACTIVE_MIC_STATUS,
+    get_audio_sources: [[], { supportsProcessCapture: false, supportsVolumeSync: false }],
+    get_process_list: [],
+    establish_websocket: undefined,
+    get_network_link_pair: null,
+  });
   useAppStore.getState().init({
-    deviceId: 'test',
-    deviceName: 'Test',
+    deviceId: 'phone-1',
+    deviceName: 'Test Phone',
     ip: '127.0.0.1',
   });
+  useAppStore.getState().setStatus(Status.Listening);
 });
 
 describe('StreamerList', () => {
@@ -108,5 +144,133 @@ describe('StreamerList', () => {
     expect(scroller).toBeTruthy();
     expect(scroller?.className).toContain('hide-scrollbar');
     expect(scroller?.className).not.toContain('custom-scrollbar');
+  });
+
+  it('renders both playback and microphone direction entries for each streamer', () => {
+    useAppStore.getState().setDiscoveredStreamers([PC_STREAMER]);
+    render(<StreamerList />);
+    expect(screen.getByText('播放电脑声音')).toBeTruthy();
+    expect(screen.getByText('手机作为麦克风')).toBeTruthy();
+  });
+
+  it('starts microphone capture with phone identity and shows level', async () => {
+    setupInvokeMock({
+      get_microphone_status: () => ACTIVE_MIC_STATUS,
+      start_microphone_to_pc: undefined,
+    });
+    useAppStore.getState().setDiscoveredStreamers([PC_STREAMER]);
+    render(<StreamerList />);
+
+    fireEvent.click(screen.getByText('手机作为麦克风'));
+
+    await waitFor(() => {
+      const startCall = invokeCalls.find((c) => c.cmd === 'start_microphone_to_pc');
+      expect(startCall).toBeTruthy();
+      expect(startCall?.args).toEqual({
+        ip: '192.168.1.10',
+        deviceId: 'phone-1',
+        deviceName: 'Test Phone',
+        mode: ConnectionMode.Wifi,
+      });
+      expect(screen.getByRole('region', { name: '手机麦克风状态' })).toBeTruthy();
+      expect(screen.getByLabelText('麦克风输入电平')).toBeTruthy();
+      expect(screen.getByText('50%')).toBeTruthy();
+      expect(screen.getByText('静音')).toBeTruthy();
+      expect(screen.getByText('停止麦克风')).toBeTruthy();
+    });
+    expect(invokeCalls.some((c) => c.cmd === 'connect_to_streamer')).toBe(false);
+    expect(useAppStore.getState().connectedStreamer).toBeNull();
+  });
+
+  it('keeps microphone inactive and shows an alert when permission is denied', async () => {
+    setupInvokeMock({
+      get_microphone_status: INACTIVE_MIC_STATUS,
+      start_microphone_to_pc: () => {
+        throw new Error('麦克风权限被拒绝，请在系统设置中允许录音后重试');
+      },
+    });
+    useAppStore.getState().setDiscoveredStreamers([PC_STREAMER]);
+    render(<StreamerList />);
+
+    fireEvent.click(screen.getByText('手机作为麦克风'));
+
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toContain('麦克风权限被拒绝');
+    expect(screen.queryByRole('region', { name: '手机麦克风状态' })).toBeNull();
+    expect(screen.queryByText('静音')).toBeNull();
+    expect(screen.queryByText('停止麦克风')).toBeNull();
+    expect(useAppStore.getState().connectedStreamer).toBeNull();
+  });
+
+  it('mutes and stops the active microphone', async () => {
+    setupInvokeMock({
+      get_microphone_status: () => ACTIVE_MIC_STATUS,
+      start_microphone_to_pc: undefined,
+      set_microphone_muted: undefined,
+      stop_microphone_to_pc: undefined,
+    });
+    useAppStore.getState().setDiscoveredStreamers([PC_STREAMER]);
+    render(<StreamerList />);
+
+    fireEvent.click(screen.getByText('手机作为麦克风'));
+    await waitFor(() => {
+      expect(screen.getByRole('region', { name: '手机麦克风状态' })).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByText('静音'));
+    await waitFor(() => {
+      expect(
+        invokeCalls.some(
+          (c) =>
+            c.cmd === 'set_microphone_muted' &&
+            typeof c.args === 'object' &&
+            c.args !== null &&
+            'muted' in c.args &&
+            c.args.muted === true,
+        ),
+      ).toBe(true);
+      expect(screen.getByText('取消静音')).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByText('停止麦克风'));
+    await waitFor(() => {
+      expect(invokeCalls.some((c) => c.cmd === 'stop_microphone_to_pc')).toBe(true);
+      expect(screen.queryByRole('region', { name: '手机麦克风状态' })).toBeNull();
+    });
+  });
+
+  it('keeps the existing playback flow when choosing 播放电脑声音', async () => {
+    useAppStore.getState().setDiscoveredStreamers([PC_STREAMER]);
+    render(<StreamerList />);
+
+    fireEvent.click(screen.getByText('播放电脑声音'));
+
+    await waitFor(() => {
+      expect(invokeCalls.some((c) => c.cmd === 'connect_to_streamer')).toBe(true);
+    });
+    expect(invokeCalls.some((c) => c.cmd === 'start_microphone_to_pc')).toBe(false);
+  });
+
+  it('stops the active microphone and connects playback when switching direction', async () => {
+    useAppStore.getState().patch({ connectedStreamer: PC_STREAMER, status: Status.Connected });
+    setupInvokeMock({
+      get_microphone_status: () => ACTIVE_MIC_STATUS,
+      disconnect_from_streamer: undefined,
+      kill_playback: undefined,
+      stop_microphone_to_pc: undefined,
+    });
+    useAppStore.getState().setDiscoveredStreamers([PC_STREAMER]);
+    render(<StreamerList />);
+
+    await waitFor(() => {
+      expect(screen.getByRole('region', { name: '手机麦克风状态' })).toBeTruthy();
+    });
+    fireEvent.click(screen.getByText('播放电脑声音'));
+
+    await waitFor(() => {
+      expect(invokeCalls.some((c) => c.cmd === 'stop_microphone_to_pc')).toBe(true);
+      expect(screen.queryByRole('region', { name: '手机麦克风状态' })).toBeNull();
+    });
+    expect(invokeCalls.some((c) => c.cmd === 'connect_to_streamer')).toBe(false);
   });
 });

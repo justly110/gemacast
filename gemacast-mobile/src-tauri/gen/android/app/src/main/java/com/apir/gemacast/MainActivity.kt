@@ -39,11 +39,16 @@ class MainActivity : TauriActivity() {
         private const val TRUSTED_PC_PREFERENCES = "gemacast_trusted_pcs_v1"
         private const val APP_STATE_PREFERENCES = "gemacast_app_state_v1"
         private const val BATTERY_PROMPT_SUPPRESSED_KEY = "battery_prompt_suppressed"
+        private const val REQUEST_RECORD_AUDIO_PERMISSION = 4102
     }
     private var gemaCastService: GemaCastService? = null
     private var serviceBound = false
     @Volatile private var pendingPcId: String? = null
     @Volatile private var pendingPcFingerprint: String? = null
+    @Volatile private var micPermissionInFlight = false
+    @Volatile private var lastMicPermissionResult: Boolean? = null
+    private val micPermissionLock = Any()
+    @Volatile private var isActivityForeground = false
     private val pcIdentityConfirmationState = PcIdentityConfirmationState()
     private var pcIdentityConfirmationDialog: AlertDialog? = null
     private var pcIdentityConfirmationDialogKey: PcIdentityConfirmationKey? = null
@@ -464,6 +469,142 @@ class MainActivity : TauriActivity() {
     }
 
     @Keep
+    fun beginMicrophonePermissionRequest(): String {
+        return try {
+            if (androidx.core.content.ContextCompat.checkSelfPermission(
+                            this,
+                            android.Manifest.permission.RECORD_AUDIO
+                    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) {
+                return "GRANTED"
+            }
+            synchronized(micPermissionLock) {
+                if (micPermissionInFlight) {
+                    return "PENDING"
+                }
+                micPermissionInFlight = true
+                lastMicPermissionResult = null
+            }
+            runOnUiThread {
+                try {
+                    androidx.core.app.ActivityCompat.requestPermissions(
+                            this,
+                            arrayOf(android.Manifest.permission.RECORD_AUDIO),
+                            REQUEST_RECORD_AUDIO_PERMISSION
+                    )
+                } catch (e: Exception) {
+                    e.printStackTrace()
+                    synchronized(micPermissionLock) {
+                        micPermissionInFlight = false
+                        lastMicPermissionResult = false
+                    }
+                }
+            }
+            "PENDING"
+        } catch (e: Exception) {
+            e.printStackTrace()
+            synchronized(micPermissionLock) {
+                micPermissionInFlight = false
+                lastMicPermissionResult = false
+            }
+            "ERROR:${e.message}"
+        }
+    }
+
+    @Keep
+    fun pollMicrophonePermissionResult(): String {
+        return try {
+            if (androidx.core.content.ContextCompat.checkSelfPermission(
+                            this,
+                            android.Manifest.permission.RECORD_AUDIO
+                    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            ) {
+                return "GRANTED"
+            }
+            synchronized(micPermissionLock) {
+                when {
+                    micPermissionInFlight -> "PENDING"
+                    lastMicPermissionResult == false -> "DENIED"
+                    else -> "IDLE"
+                }
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+            "ERROR:${e.message}"
+        }
+    }
+
+    override fun onRequestPermissionsResult(
+            requestCode: Int,
+            permissions: Array<out String>,
+            grantResults: IntArray
+    ) {
+        try {
+            super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+            if (requestCode == REQUEST_RECORD_AUDIO_PERMISSION) {
+                synchronized(micPermissionLock) {
+                    lastMicPermissionResult =
+                            grantResults.isNotEmpty() &&
+                                    grantResults[0] ==
+                                            android.content.pm.PackageManager.PERMISSION_GRANTED
+                    micPermissionInFlight = false
+                }
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+    }
+
+    @Keep
+    fun syncMicrophoneServiceState(action: String): String {
+        return try {
+            when (action) {
+                "SYNC_MICROPHONE" -> {
+                    if (androidx.core.content.ContextCompat.checkSelfPermission(
+                                    this,
+                                    android.Manifest.permission.RECORD_AUDIO
+                            ) != android.content.pm.PackageManager.PERMISSION_GRANTED
+                    ) {
+                        return "ERROR:麦克风权限未授予，无法启动麦克风服务"
+                    }
+                    if (Build.VERSION.SDK_INT >= 34 && !isActivityForeground) {
+                        return "ERROR:Android 14 及以上要求应用保持在前台才能启动麦克风服务，请回到 Gemacast 界面后重试"
+                    }
+                    val intent =
+                            Intent(this, GemaCastService::class.java).apply {
+                                this.action = "SYNC_MICROPHONE"
+                                putExtra("APP_FOREGROUND", isActivityForeground)
+                            }
+                    try {
+                        androidx.core.content.ContextCompat.startForegroundService(this, intent)
+                        "OK"
+                    } catch (e: Exception) {
+                        e.printStackTrace()
+                        "ERROR:启动麦克风前台服务失败：${e.message}"
+                    }
+                }
+                "SYNC_MICROPHONE_STOP" -> {
+                    try {
+                        val intent =
+                                Intent(this, GemaCastService::class.java).apply {
+                                    this.action = "SYNC_MICROPHONE_STOP"
+                                }
+                        startService(intent)
+                        "OK"
+                    } catch (e: Exception) {
+                        e.printStackTrace()
+                        "ERROR:停止麦克风服务失败：${e.message}"
+                    }
+                }
+                else -> "ERROR:未知麦克风服务动作"
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+            "ERROR:${e.message}"
+        }
+    }
+
+    @Keep
     fun syncServiceState(action: String, isExclusive: Boolean) {
         try {
             val intent =
@@ -610,6 +751,7 @@ class MainActivity : TauriActivity() {
     }
 
     override fun onPause() {
+        isActivityForeground = false
         releaseMulticastLock()
         super.onPause() // MUST be called to prevent SuperNotCalledException
     }
@@ -625,6 +767,7 @@ class MainActivity : TauriActivity() {
 
     override fun onResume() {
         super.onResume()
+        isActivityForeground = true
         acquireMulticastLock()
     }
 

@@ -23,7 +23,8 @@ use gemacast_core::stream::streamer::engine::StreamSessionFailure;
 
 use crate::adapters::device::WsConnectionMap;
 use crate::adapters::{
-    ChannelAudioController, EventLoopTrayNotifier, MultiTransportDeviceNotifier,
+    ChannelAudioController, EventLoopTrayNotifier, MicrophoneControllerAdapter,
+    MultiTransportDeviceNotifier,
 };
 use crate::events::{AppCommand, TrayEvent};
 use crate::state::SharedMapDeviceRegistry;
@@ -31,7 +32,7 @@ use crate::tasks::{
     audio_engine, command_handler, control_dispatcher, device_watchdog, udp_listener,
     volume_watcher,
 };
-use crate::traits::DeviceRegistry;
+use crate::traits::{DeviceRegistry, MicrophoneController};
 use crate::trusted_devices::TrustedDeviceStore;
 
 struct PcPresenceProvider {
@@ -507,11 +508,18 @@ impl EngineReady {
         let adb_watchdog =
             spawn_adb_port_forwarding_watchdog(self.adb_shutdown_tx.clone());
 
+        let microphone: Arc<dyn MicrophoneController> = Arc::new(
+            MicrophoneControllerAdapter::new(
+                self.authorizer.clone(),
+                self.is_broadcasting.clone(),
+            ),
+        );
         device_watchdog::spawn_device_watchdog(
             &mut set,
             self.registry.clone(),
             self.tray.clone(),
             self.audio.clone(),
+            microphone.clone(),
             self.authorizer.clone(),
         );
 
@@ -529,6 +537,7 @@ impl EngineReady {
             registry: self.registry.clone(),
             tray: self.tray.clone(),
             audio: self.audio.clone(),
+            microphone: microphone.clone(),
             notifier: self.notifier.clone(),
             streamer_id: streamer_id.clone(),
             streamer_name: streamer_name.clone(),
@@ -554,6 +563,7 @@ impl EngineReady {
             registry: self.registry,
             tray: self.tray.clone(),
             audio: self.audio,
+            microphone,
             notifier: self.notifier,
             authorizer: self.authorizer,
             trusted_devices: self.trusted_devices,

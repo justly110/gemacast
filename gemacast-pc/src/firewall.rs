@@ -14,10 +14,11 @@
 //! call in this crate is compiled out of a release binary — a warning logged here
 //! reaches nobody in the builds users actually download.
 //!
-//! Discovery + streaming need three **inbound** LAN openings: UDP
-//! [`Ports::DISCOVERY`], UDP [`Ports::AUDIO_UDP`], TCP [`Ports::CONTROL`]. The
-//! ADB/USB transport is loopback (`adb reverse`) and needs none of them, which
-//! is why the hint always offers USB as the no-firewall escape hatch.
+//! Discovery + streaming need the **inbound** LAN openings: UDP
+//! [`Ports::DISCOVERY`], UDP [`Ports::AUDIO_UDP`], UDP [`Ports::MIC_AUDIO_UDP`]
+//! (phone microphone -> PC), and TCP [`Ports::CONTROL`]. The ADB/USB transports
+//! are loopback (`adb reverse`) and need none of them, which is why the hint
+//! always offers USB as the no-firewall escape hatch.
 //!
 //! The decision logic is a set of pure functions unit-tested on every platform;
 //! only the process-shelling glue is Linux-gated. On uncertainty (daemon
@@ -47,9 +48,10 @@ impl Proto {
 
 /// The inbound-LAN openings discovery + streaming require. ADB (loopback) needs
 /// none of these.
-const REQUIRED_PORTS: [(u16, Proto); 3] = [
+const REQUIRED_PORTS: [(u16, Proto); 4] = [
     (Ports::DISCOVERY, Proto::Udp),
     (Ports::AUDIO_UDP, Proto::Udp),
+    (Ports::MIC_AUDIO_UDP, Proto::Udp),
     (Ports::CONTROL, Proto::Tcp),
 ];
 
@@ -121,6 +123,7 @@ fn firewall_advice(firewalld: Option<(&str, &str)>, ufw: Option<&str>) -> Option
 
     let disc = Ports::DISCOVERY;
     let audio = Ports::AUDIO_UDP;
+    let mic = Ports::MIC_AUDIO_UDP;
     let ctrl = Ports::CONTROL;
 
     // Written for a dialog, not a log line: short lead, blank lines between
@@ -132,12 +135,12 @@ fn firewall_advice(firewalld: Option<(&str, &str)>, ufw: Option<&str>) -> Option
     if firewalld_blocking {
         msg.push_str(&format!(
             "\n\nfirewalld:\nsudo firewall-cmd --permanent --add-port={disc}/udp \
-             --add-port={audio}/udp --add-port={ctrl}/tcp && sudo firewall-cmd --reload"
+             --add-port={audio}/udp --add-port={mic}/udp --add-port={ctrl}/tcp && sudo firewall-cmd --reload"
         ));
     }
     if ufw_blocking {
         msg.push_str(&format!(
-            "\n\nufw:\nsudo ufw allow {disc},{audio}/udp && sudo ufw allow {ctrl}/tcp"
+            "\n\nufw:\nsudo ufw allow {disc},{audio},{mic}/udp && sudo ufw allow {ctrl}/tcp"
         ));
     }
     msg.push_str("\n\nOr connect over USB instead, which needs no firewall change.");
@@ -211,6 +214,9 @@ mod tests {
     fn audio() -> String {
         Ports::AUDIO_UDP.to_string()
     }
+    fn mic() -> String {
+        Ports::MIC_AUDIO_UDP.to_string()
+    }
     fn ctrl() -> String {
         Ports::CONTROL.to_string()
     }
@@ -273,9 +279,10 @@ mod tests {
         #[test]
         fn passes_when_every_required_port_is_listed_individually() {
             let ports = format!(
-                "{}/udp {}/udp {}/tcp",
+                "{}/udp {}/udp {}/udp {}/tcp",
                 Ports::DISCOVERY,
                 Ports::AUDIO_UDP,
+                Ports::MIC_AUDIO_UDP,
                 Ports::CONTROL
             );
             assert!(!firewalld_blocks("ssh", &ports));
@@ -307,10 +314,11 @@ mod tests {
             let status = format!(
                 "Status: active\n\nTo                         Action      From\n\
                  --                         ------      ----\n\
-                 {},{}/udp                  ALLOW       Anywhere\n\
+                 {},{},{}/udp               ALLOW       Anywhere\n\
                  {}/tcp                     ALLOW       Anywhere\n",
                 Ports::DISCOVERY,
                 Ports::AUDIO_UDP,
+                Ports::MIC_AUDIO_UDP,
                 Ports::CONTROL
             );
             assert!(!ufw_blocks(&status));
@@ -350,6 +358,7 @@ mod tests {
             assert!(msg.contains("firewall-cmd --permanent"));
             assert!(msg.contains(&disc()));
             assert!(msg.contains(&audio()));
+            assert!(msg.contains(&mic()));
             assert!(msg.contains(&ctrl()));
             // Always offer the loopback escape hatch.
             assert!(msg.contains("USB"));

@@ -3,15 +3,17 @@ pub mod mocks {
     use std::sync::{Arc, Mutex};
 
     use async_trait::async_trait;
-    use gemacast_core::control::types::{ConnectReq, PresenceResponse};
+    use gemacast_core::control::auth::SessionGeneration;
+    use gemacast_core::control::types::{ConnectReq, PresenceResponse, StreamDirection};
     use gemacast_core::domain::types::{
         AudioSource, ConnectionMode, DeviceId, DiscoveredDevice, JitterConfig, ProcessInfo,
         StreamerCapabilities,
     };
 
     use crate::traits::{
-        FrontendNotifier, InterfaceInfo, NetworkInfoProvider, PlatformService, SessionInfo,
-        SessionManager, SessionParams, StreamerControlClient, StreamerControlClientFactory,
+        FrontendNotifier, InterfaceInfo, MicrophoneSessionParams, MicrophoneSessionStatus,
+        NetworkInfoProvider, PlatformService, SessionInfo, SessionManager, SessionParams,
+        StreamerControlClient, StreamerControlClientFactory,
     };
 
     #[allow(dead_code)]
@@ -180,12 +182,21 @@ pub mod mocks {
         },
         StartWsClient,
         StopWsClient,
+        StartMicrophoneSession,
+        StopMicrophoneSession,
+        SetMicrophoneMuted {
+            muted: bool,
+        },
+        MicrophoneSessionStatus,
     }
 
     pub struct MockSessionManager {
         pub calls: Mutex<Vec<SessionCall>>,
         start_result: Mutex<Result<(), String>>,
         session_info_value: Mutex<Option<SessionInfo>>,
+        mic_session: Mutex<Option<MicrophoneSessionParams>>,
+        mic_muted: Mutex<bool>,
+        mic_start_error: Mutex<Option<String>>,
     }
 
     impl MockSessionManager {
@@ -194,6 +205,9 @@ pub mod mocks {
                 calls: Mutex::new(Vec::new()),
                 start_result: Mutex::new(Ok(())),
                 session_info_value: Mutex::new(None),
+                mic_session: Mutex::new(None),
+                mic_muted: Mutex::new(false),
+                mic_start_error: Mutex::new(None),
             }
         }
 
@@ -208,8 +222,21 @@ pub mod mocks {
             self
         }
 
+        pub fn with_microphone_start_error(self, error: &str) -> Self {
+            *self.mic_start_error.lock().unwrap() = Some(error.to_string());
+            self
+        }
+
+        pub fn set_microphone_start_error(&self, error: Option<&str>) {
+            *self.mic_start_error.lock().unwrap() = error.map(str::to_string);
+        }
+
         pub fn take_calls(&self) -> Vec<SessionCall> {
             self.calls.lock().unwrap().drain(..).collect()
+        }
+
+        pub fn microphone_session_params(&self) -> Option<MicrophoneSessionParams> {
+            self.mic_session.lock().unwrap().clone()
         }
     }
 
@@ -279,6 +306,63 @@ pub mod mocks {
                 .unwrap()
                 .push(SessionCall::SetVolume { linear });
         }
+
+        async fn start_microphone_session(
+            &self,
+            params: MicrophoneSessionParams,
+        ) -> Result<(), String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(SessionCall::StartMicrophoneSession);
+            if let Some(error) = self.mic_start_error.lock().unwrap().clone() {
+                return Err(error);
+            }
+            *self.mic_muted.lock().unwrap() = false;
+            *self.mic_session.lock().unwrap() = Some(params);
+            Ok(())
+        }
+
+        async fn stop_microphone_session(&self) {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(SessionCall::StopMicrophoneSession);
+            *self.mic_session.lock().unwrap() = None;
+            *self.mic_muted.lock().unwrap() = false;
+        }
+
+        async fn set_microphone_muted(&self, muted: bool) -> Result<(), String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(SessionCall::SetMicrophoneMuted { muted });
+            if self.mic_session.lock().unwrap().is_none() {
+                return Err("no active microphone session".to_string());
+            }
+            *self.mic_muted.lock().unwrap() = muted;
+            Ok(())
+        }
+
+        async fn microphone_session_status(&self) -> MicrophoneSessionStatus {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(SessionCall::MicrophoneSessionStatus);
+            let guard = self.mic_session.lock().unwrap();
+            match guard.as_ref() {
+                Some(params) => MicrophoneSessionStatus {
+                    active: true,
+                    muted: *self.mic_muted.lock().unwrap(),
+                    input_level: 0.0,
+                    device_id: Some(params.device_id.to_string()),
+                    device_name: Some(params.device_name.clone()),
+                    mode: Some(params.mode),
+                    ip: Some(params.target_ip.to_string()),
+                },
+                None => MicrophoneSessionStatus::default(),
+            }
+        }
     }
 
     #[allow(dead_code)]
@@ -286,6 +370,7 @@ pub mod mocks {
     pub enum ControlClientCall {
         Connect {
             device_id: DeviceId,
+            direction: StreamDirection,
         },
         Disconnect {
             device_id: DeviceId,
@@ -313,6 +398,7 @@ pub mod mocks {
         probe_failures: Mutex<u32>,
         probe_device_registered: Mutex<Option<bool>>,
         pc_output_volume: Mutex<Option<f32>>,
+        session_credentials: Mutex<Option<(String, SessionGeneration)>>,
     }
 
     impl MockStreamerControlClient {
@@ -325,7 +411,21 @@ pub mod mocks {
                 probe_failures: Mutex::new(0),
                 probe_device_registered: Mutex::new(Some(true)),
                 pc_output_volume: Mutex::new(None),
+                session_credentials: Mutex::new(None),
             }
+        }
+
+        /// Make `connect` return session credentials, as the PC does for a
+        /// phone microphone connection.
+        pub fn with_session_credentials(self, token: &str, generation: u64) -> Self {
+            *self.session_credentials.lock().unwrap() =
+                Some((token.to_string(), SessionGeneration(generation)));
+            self
+        }
+
+        pub fn set_session_credentials(&self, credentials: Option<(&str, u64)>) {
+            *self.session_credentials.lock().unwrap() =
+                credentials.map(|(token, generation)| (token.to_string(), SessionGeneration(generation)));
         }
 
         pub fn with_pc_output_volume(self, level: f32) -> Self {
@@ -369,23 +469,35 @@ pub mod mocks {
         async fn connect(&self, req: ConnectReq) -> Result<PresenceResponse, String> {
             self.calls.lock().unwrap().push(ControlClientCall::Connect {
                 device_id: req.device_id.clone(),
+                direction: req.direction,
             });
             self.connect_result
                 .lock()
                 .unwrap()
                 .clone()
-                .map(|_| PresenceResponse {
-                    device_id: DeviceId("test-streamer".to_string()),
-                    streamer_name: "Test Streamer".to_string(),
-                    is_offline: false,
-                    pc_network_link: None,
-                    device_registered: Some(true),
-                    session_token: None,
-                    session_generation: None,
-                    pending_request_id: None,
-                    device_auth_challenge: None,
-                    pc_certificate_fingerprint: None,
-                    pc_output_volume: *self.pc_output_volume.lock().unwrap(),
+                .map(|_| {
+                    let (session_token, session_generation) = match self
+                        .session_credentials
+                        .lock()
+                        .unwrap()
+                        .clone()
+                    {
+                        Some((token, generation)) => (Some(token), Some(generation)),
+                        None => (None, None),
+                    };
+                    PresenceResponse {
+                        device_id: DeviceId("test-streamer".to_string()),
+                        streamer_name: "Test Streamer".to_string(),
+                        is_offline: false,
+                        pc_network_link: None,
+                        device_registered: Some(true),
+                        session_token,
+                        session_generation,
+                        pending_request_id: None,
+                        device_auth_challenge: None,
+                        pc_certificate_fingerprint: None,
+                        pc_output_volume: *self.pc_output_volume.lock().unwrap(),
+                    }
                 })
         }
 
@@ -511,12 +623,18 @@ pub mod mocks {
         SetStreamingFlag {
             active: bool,
         },
+        RequestMicrophonePermission,
+        SyncMicrophoneService {
+            active: bool,
+        },
     }
 
     pub struct MockPlatformService {
         pub calls: Mutex<Vec<PlatformCall>>,
         transport_type: Mutex<Result<String, String>>,
         paired_pc_ids: Mutex<Result<Vec<DeviceId>, String>>,
+        microphone_permission_error: Mutex<Option<String>>,
+        microphone_service_error: Mutex<Option<String>>,
     }
 
     impl MockPlatformService {
@@ -525,6 +643,8 @@ pub mod mocks {
                 calls: Mutex::new(Vec::new()),
                 transport_type: Mutex::new(Err("not android".to_string())),
                 paired_pc_ids: Mutex::new(Ok(Vec::new())),
+                microphone_permission_error: Mutex::new(None),
+                microphone_service_error: Mutex::new(None),
             }
         }
 
@@ -536,6 +656,24 @@ pub mod mocks {
         pub fn with_paired_pc_ids(self, ids: Vec<DeviceId>) -> Self {
             *self.paired_pc_ids.lock().unwrap() = Ok(ids);
             self
+        }
+
+        pub fn with_microphone_permission_error(self, error: &str) -> Self {
+            *self.microphone_permission_error.lock().unwrap() = Some(error.to_string());
+            self
+        }
+
+        pub fn with_microphone_service_error(self, error: &str) -> Self {
+            *self.microphone_service_error.lock().unwrap() = Some(error.to_string());
+            self
+        }
+
+        pub fn set_microphone_permission_error(&self, error: Option<&str>) {
+            *self.microphone_permission_error.lock().unwrap() = error.map(str::to_string);
+        }
+
+        pub fn set_microphone_service_error(&self, error: Option<&str>) {
+            *self.microphone_service_error.lock().unwrap() = error.map(str::to_string);
         }
 
         pub fn take_calls(&self) -> Vec<PlatformCall> {
@@ -618,6 +756,28 @@ pub mod mocks {
                 .lock()
                 .unwrap()
                 .push(PlatformCall::SetStreamingFlag { active });
+        }
+
+        fn request_microphone_permission(&self) -> Result<(), String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(PlatformCall::RequestMicrophonePermission);
+            match self.microphone_permission_error.lock().unwrap().clone() {
+                Some(error) => Err(error),
+                None => Ok(()),
+            }
+        }
+
+        fn sync_microphone_service(&self, active: bool) -> Result<(), String> {
+            self.calls
+                .lock()
+                .unwrap()
+                .push(PlatformCall::SyncMicrophoneService { active });
+            match self.microphone_service_error.lock().unwrap().clone() {
+                Some(error) => Err(error),
+                None => Ok(()),
+            }
         }
     }
 

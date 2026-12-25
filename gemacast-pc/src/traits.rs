@@ -15,9 +15,11 @@
 pub mod audio_controller;
 pub mod device_notifier;
 pub mod device_registry;
+pub mod microphone_controller;
 pub mod tray_notifier;
 
 pub use audio_controller::AudioController;
 pub use device_notifier::DeviceNotifier;
 pub use device_registry::{DeviceRegistry, RegistrationOutcome};
+pub use microphone_controller::{MicrophoneController, MicrophoneSessionParams};
 pub use tray_notifier::{ConnectionApprovalRequest, TrayNotifier};

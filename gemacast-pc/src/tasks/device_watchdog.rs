@@ -10,7 +10,7 @@ use std::time::Duration;
 use gemacast_core::control::SessionAuthorizer;
 use tokio::task::JoinSet;
 
-use crate::traits::{AudioController, DeviceRegistry, TrayNotifier};
+use crate::traits::{AudioController, DeviceRegistry, MicrophoneController, TrayNotifier};
 
 /// How often the watchdog checks for stale devices.
 const CHECK_INTERVAL: Duration = Duration::from_secs(2);
@@ -29,6 +29,7 @@ pub async fn evict_stale_devices(
     registry: &dyn DeviceRegistry,
     tray: &dyn TrayNotifier,
     audio: &dyn AudioController,
+    microphone: &dyn MicrophoneController,
     authorizer: &SessionAuthorizer,
     timeout: Duration,
 ) {
@@ -37,6 +38,9 @@ pub async fn evict_stale_devices(
         tracing::warn!("Evicting stale device: {:?} at {}", device_id, addr);
         tray.notify_device_lost(device_id.clone(), addr);
         let _ = audio.unsubscribe(&device_id).await;
+        if let Err(error) = microphone.stop(&device_id).await {
+            tracing::warn!("Failed to stop evicted microphone session: {error}");
+        }
         authorizer.revoke(&device_id, None);
     }
 }
@@ -47,6 +51,7 @@ pub fn spawn_device_watchdog(
     registry: Arc<dyn DeviceRegistry>,
     tray: Arc<dyn TrayNotifier>,
     audio: Arc<dyn AudioController>,
+    microphone: Arc<dyn MicrophoneController>,
     authorizer: SessionAuthorizer,
 ) {
     set.spawn(async move {
@@ -57,6 +62,7 @@ pub fn spawn_device_watchdog(
                 registry.as_ref(),
                 tray.as_ref(),
                 audio.as_ref(),
+                microphone.as_ref(),
                 &authorizer,
                 STALE_TIMEOUT,
             )
@@ -68,8 +74,10 @@ pub fn spawn_device_watchdog(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gemacast_core::domain::types::DeviceId;
     use crate::testing::mocks::{
-        AudioCall, MockAudioController, MockDeviceRegistry, MockTrayNotifier, TrayCall,
+        AudioCall, MicrophoneCall, MockAudioController, MockDeviceRegistry,
+        MockMicrophoneController, MockTrayNotifier, TrayCall,
     };
     use std::time::Instant;
 
@@ -90,6 +98,7 @@ mod tests {
             &registry,
             &tray,
             &audio,
+            &MockMicrophoneController::new(),
             &SessionAuthorizer::default(),
             Duration::from_secs(10),
         )
@@ -123,6 +132,7 @@ mod tests {
             &registry,
             &tray,
             &audio,
+            &MockMicrophoneController::new(),
             &SessionAuthorizer::default(),
             Duration::from_secs(10),
         )
@@ -149,6 +159,7 @@ mod tests {
             &registry,
             &tray,
             &audio,
+            &MockMicrophoneController::new(),
             &SessionAuthorizer::default(),
             Duration::from_secs(10),
         )
@@ -157,5 +168,44 @@ mod tests {
         assert_eq!(tray.take_calls().len(), 1);
         assert_eq!(audio.take_calls().len(), 1);
         assert!(!registry.contains("adb-dev"));
+    }
+
+    #[tokio::test]
+    async fn evicting_stale_device_stops_its_reverse_microphone_session() {
+        use crate::traits::MicrophoneSessionParams;
+        let registry = MockDeviceRegistry::new();
+        registry.add_device_with_last_seen(
+            "stale-mic",
+            "192.168.1.9:5000",
+            Instant::now() - Duration::from_secs(20),
+        );
+        let mic = MockMicrophoneController::new();
+        let device_id = DeviceId("stale-mic".into());
+        mic.start(MicrophoneSessionParams {
+            device_id: device_id.clone(),
+            mode: gemacast_core::domain::types::ConnectionMode::Wifi,
+            remote_addr: "192.168.1.9:40000".parse().unwrap(),
+            session_token: "token".into(),
+            session_generation: gemacast_core::control::SessionGeneration(1),
+        })
+        .await
+        .unwrap();
+        mic.take_calls();
+
+        evict_stale_devices(
+            &registry,
+            &MockTrayNotifier::new(),
+            &MockAudioController::new(),
+            &mic,
+            &SessionAuthorizer::default(),
+            Duration::from_secs(10),
+        )
+        .await;
+
+        assert!(!mic.is_active(&device_id));
+        assert!(matches!(
+            mic.take_calls().as_slice(),
+            [MicrophoneCall::Stop { device_id: stopped }] if stopped == &device_id
+        ));
     }
 }

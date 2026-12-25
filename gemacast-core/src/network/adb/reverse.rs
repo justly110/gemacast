@@ -119,6 +119,7 @@ pub fn spawn_adb_port_forwarding_watchdog(
     let managed_ports = [
         format!("tcp:{}", Ports::ADB_AUDIO_TCP),
         format!("tcp:{}", Ports::ADB_DISCOVERY_TCP),
+        format!("tcp:{}", Ports::ADB_MIC_AUDIO_TCP),
         format!("tcp:{}", Ports::CONTROL),
     ];
 
@@ -269,7 +270,7 @@ impl AdbFailure {
 }
 
 /// Re-create every managed reverse forward for every connected device.
-async fn refresh_forwarding(managed_ports: &[String; 3]) -> Result<(), AdbFailure> {
+async fn refresh_forwarding(managed_ports: &[String]) -> Result<(), AdbFailure> {
     let devices = run_adb("adb devices", &["devices"]).await?;
     let listing = String::from_utf8_lossy(&devices.stdout);
 

@@ -261,6 +261,8 @@
   <String Id="FirewallRuleNameUdp" Overridable="yes" Value="Gemacast（UDP）" />
   <String Id="FirewallRuleDescTcp" Overridable="yes" Value="允许 Gemacast 接收用于音频串流的入站 TCP 连接" />
   <String Id="FirewallRuleDescUdp" Overridable="yes" Value="允许 Gemacast 接收用于设备发现的入站 UDP 数据包" />
+  <String Id="FirewallRuleNameMicUdp" Overridable="yes" Value="Gemacast 麦克风（UDP 23560）" />
+  <String Id="FirewallRuleDescMicUdp" Overridable="yes" Value="允许 Gemacast 在 UDP 23560 接收手机麦克风音频" />
   <String Id="ExitDialogDesktopShortcut" Overridable="yes" Value="创建桌面快捷方式" />
   <String Id="ExitDialogLaunchApp" Overridable="yes" Value="启动 Gemacast" />
 

@@ -55,6 +55,7 @@ pub fn run() {
                 notifier: notifier.clone(),
                 platform: platform.clone(),
                 is_streaming: is_streaming.clone(),
+                is_microphone_active: Arc::new(AtomicBool::new(false)),
                 cached_link_pair: std::sync::Mutex::new(None),
                 recovery_task: std::sync::Mutex::new(None),
                 volume_mix: Arc::new(std::sync::Mutex::new(
@@ -111,6 +112,10 @@ pub fn run() {
             services::audio::commands::set_audio_gain,
             services::audio::commands::set_match_pc_volume,
             services::audio::commands::get_network_link_pair,
+            services::audio::commands::start_microphone_to_pc,
+            services::audio::commands::stop_microphone_to_pc,
+            services::audio::commands::set_microphone_muted,
+            services::audio::commands::get_microphone_status,
             services::audio::commands::restart_session,
             services::audio::commands::check_exclusive_support,
         ])
@@ -130,6 +135,8 @@ pub fn run() {
                     use tauri::Manager;
                     if let Some(state) = handle.try_state::<state::AppState>() {
                         state.audio.session.stop_session().await;
+                        state.audio.session.stop_microphone_session().await;
+                        let _ = state.audio.platform.sync_microphone_service(false);
                     }
                     #[cfg(target_os = "android")]
                     if let Err(error) =
