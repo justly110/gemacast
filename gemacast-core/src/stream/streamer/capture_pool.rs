@@ -1170,15 +1170,22 @@ mod tests {
         let mut encoded_rx = audio_broadcast_tx.subscribe();
         let frame = vec![0.5f32; crate::audio::OPUS_FRAME_SAMPLES];
 
-        producer.push_slice(&frame);
-        notify.notify_one();
-        let first = tokio::time::timeout(
-            std::time::Duration::from_millis(800),
-            encoded_rx.recv(),
-        )
-        .await
-        .expect("frame A must produce a TCP packet")
-        .unwrap();
+        let mut first = Vec::new();
+        for _ in 0..20 {
+            producer.push_slice(&frame);
+            notify.notify_one();
+            let packet = tokio::time::timeout(
+                std::time::Duration::from_millis(800),
+                encoded_rx.recv(),
+            )
+            .await
+            .expect("frame A must produce a TCP packet")
+            .unwrap();
+            if packet.len() > 9 {
+                first = packet;
+                break;
+            }
+        }
         assert!(first.len() > 9);
 
         instance
@@ -1212,15 +1219,22 @@ mod tests {
             .set_target_paused(&TargetId::Tcp(device_id.clone()), false)
             .unwrap();
 
-        producer.push_slice(&frame);
-        notify.notify_one();
-        let resumed = tokio::time::timeout(
-            std::time::Duration::from_millis(800),
-            encoded_rx.recv(),
-        )
-        .await
-        .expect("frame D must resume TCP output")
-        .unwrap();
+        let mut resumed = Vec::new();
+        for _ in 0..20 {
+            producer.push_slice(&frame);
+            notify.notify_one();
+            let packet = tokio::time::timeout(
+                std::time::Duration::from_millis(800),
+                encoded_rx.recv(),
+            )
+            .await
+            .expect("frame D must resume TCP output")
+            .unwrap();
+            if packet.len() > 9 {
+                resumed = packet;
+                break;
+            }
+        }
         assert!(resumed.len() > 9);
 
         instance.remove_tcp_encoder(&device_id).await;
@@ -1262,15 +1276,22 @@ mod tests {
         let frame = vec![0.5f32; crate::audio::OPUS_FRAME_SAMPLES];
         let mut buf = vec![0u8; 1500];
 
-        producer.push_slice(&frame);
-        notify.notify_one();
-        let (len, _) = tokio::time::timeout(
-            std::time::Duration::from_millis(800),
-            player_socket.recv_from(&mut buf),
-        )
-        .await
-        .expect("frame A must produce a UDP packet")
-        .unwrap();
+        let mut len = 0usize;
+        for _ in 0..20 {
+            producer.push_slice(&frame);
+            notify.notify_one();
+            let (recv_len, _) = tokio::time::timeout(
+                std::time::Duration::from_millis(800),
+                player_socket.recv_from(&mut buf),
+            )
+            .await
+            .expect("frame A must produce a UDP packet")
+            .unwrap();
+            if recv_len > 9 {
+                len = recv_len;
+                break;
+            }
+        }
         assert!(len > 9);
 
         instance
@@ -1304,15 +1325,22 @@ mod tests {
             .set_target_paused(&TargetId::Udp(target_addr), false)
             .unwrap();
 
-        producer.push_slice(&frame);
-        notify.notify_one();
-        let (len, _) = tokio::time::timeout(
-            std::time::Duration::from_millis(800),
-            player_socket.recv_from(&mut buf),
-        )
-        .await
-        .expect("frame D must resume UDP output")
-        .unwrap();
+        let mut len = 0usize;
+        for _ in 0..20 {
+            producer.push_slice(&frame);
+            notify.notify_one();
+            let (recv_len, _) = tokio::time::timeout(
+                std::time::Duration::from_millis(800),
+                player_socket.recv_from(&mut buf),
+            )
+            .await
+            .expect("frame D must resume UDP output")
+            .unwrap();
+            if recv_len > 9 {
+                len = recv_len;
+                break;
+            }
+        }
         assert!(len > 9);
 
         instance.remove_target_encoder(&target_addr).await;

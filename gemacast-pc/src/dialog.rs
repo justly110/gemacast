@@ -155,7 +155,7 @@ mod windows {
         map_result(selected_button, dialog.buttons)
     }
 
-    fn dialog_flags() -> u32 {
+    fn dialog_flags() -> i32 {
         TDF_ALLOW_DIALOG_CANCELLATION | TDF_SIZE_TO_CONTENT
     }
 

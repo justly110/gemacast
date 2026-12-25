@@ -33,7 +33,7 @@ async fn push_pc_level(
 }
 
 #[derive(Debug, Clone)]
-struct AutoPausedPlayback {
+pub struct AutoPausedPlayback {
     device_id: DeviceId,
     target_ip: IpAddr,
     generation: Option<gemacast_core::control::SessionGeneration>,
