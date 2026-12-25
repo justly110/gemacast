@@ -1,0 +1,10 @@
+name: macOS Intel Probe
+on:
+  push:
+    branches: [feat/phone-microphone]
+    paths: ['.github/workflows/macos-probe.yml']
+jobs:
+  probe:
+    runs-on: macos-15-intel
+    steps:
+      - run: uname -a
