@@ -1556,6 +1556,17 @@ mod tests {
             .await;
         assert!(rx.await.unwrap().is_err());
 
+        let random = SystemRandom::new();
+        let pkcs8 =
+            EcdsaKeyPair::generate_pkcs8(&ring::signature::ECDSA_P256_SHA256_ASN1_SIGNING, &random)
+                .unwrap();
+        let key_pair = EcdsaKeyPair::from_pkcs8(
+            &ring::signature::ECDSA_P256_SHA256_ASN1_SIGNING,
+            pkcs8.as_ref(),
+            &random,
+        )
+        .unwrap();
+        let public_key = base64::engine::general_purpose::STANDARD.encode(key_pair.public_key());
         let (tx, rx) = tokio::sync::oneshot::channel();
         dispatcher
             .handle_http_command(direction_connect(
@@ -1564,8 +1575,8 @@ mod tests {
                 gemacast_core::domain::types::ConnectionMode::Wifi,
                 false,
                 Some(DeviceAuthRequest {
-                    public_key: "untrusted-public-key".into(),
-                    phone_nonce: "nonce".into(),
+                    public_key,
+                    phone_nonce: base64::engine::general_purpose::STANDARD.encode([7_u8; 32]),
                     challenge_id: None,
                     signature: None,
                     phone_confirmation: None,
