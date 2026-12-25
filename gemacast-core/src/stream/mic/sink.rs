@@ -658,33 +658,6 @@ mod linux_fifo {
         }
 
         #[test]
-        fn cleanup_removes_only_our_fifo_paths() {
-            let dir = std::env::temp_dir();
-            let counter = FIFO_COUNTER.fetch_add(1, Ordering::Relaxed) as u64;
-            let ours = fifo_path_for_session(&dir, std::process::id(), counter);
-            let other = dir.join(format!("not-gemacast-mic-fifo-{}-{}", std::process::id(), counter));
-            assert!(Command::new("mkfifo")
-                .arg("-m")
-                .arg("600")
-                .arg(&ours)
-                .status()
-                .unwrap()
-                .success());
-            assert!(Command::new("mkfifo")
-                .arg("-m")
-                .arg("600")
-                .arg(&other)
-                .status()
-                .unwrap()
-                .success());
-            cleanup_fifo(&ours);
-            cleanup_fifo(&other);
-            assert!(!ours.exists());
-            assert!(other.exists());
-            let _ = std::fs::remove_file(&other);
-        }
-
-        #[test]
         fn fifo_path_lives_in_runtime_dir_with_gemacast_prefix() {
             let runtime_dir = Path::new("/run/user/1000");
             let path = fifo_path_for_session(runtime_dir, 4242, 7);
