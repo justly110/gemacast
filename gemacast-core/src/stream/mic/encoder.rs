@@ -191,7 +191,7 @@ mod tests {
         assert!(parse_mic_audio_packet(&silence).unwrap().is_silence);
 
         let mut enc2 = MicFrameEncoder::new(48_000).unwrap();
-        enc2.push_mono_samples(&[0.8f32; 960]);
+        enc2.push_mono_samples(&[0.8f32; 1440]);
         let muted = enc2.pop_encoded_frame(true).unwrap().unwrap();
         assert_eq!(muted.len(), 9);
         assert_eq!(muted[SEQ_NUM_SIZE], FORMAT_SILENCE);

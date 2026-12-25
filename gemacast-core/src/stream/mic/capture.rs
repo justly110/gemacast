@@ -71,7 +71,7 @@ pub fn start_microphone_capture(config: MicrophoneCaptureConfig) -> Result<Micro
     let active = Arc::new(AtomicBool::new(true));
     let muted = Arc::new(AtomicBool::new(false));
     let input_level = Arc::new(AtomicU32::new(0.0f32.to_bits()));
-    let overflow = Arc::new(AtomicUsize::new(0));
+    let overflow = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let stream_failed = Arc::new(AtomicBool::new(false));
 
     let ring = HeapRb::<f32>::new(48_000 * 2);
