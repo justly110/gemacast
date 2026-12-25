@@ -23,7 +23,8 @@ use gemacast_core::stream::streamer::engine::StreamSessionFailure;
 
 use crate::adapters::device::WsConnectionMap;
 use crate::adapters::{
-    ChannelAudioController, EventLoopTrayNotifier, MultiTransportDeviceNotifier,
+    ChannelAudioController, EventLoopTrayNotifier, MicrophoneControllerAdapter,
+    MultiTransportDeviceNotifier,
 };
 use crate::events::{AppCommand, TrayEvent};
 use crate::state::SharedMapDeviceRegistry;
@@ -31,26 +32,7 @@ use crate::tasks::{
     audio_engine, command_handler, control_dispatcher, device_watchdog, udp_listener,
     volume_watcher,
 };
-use crate::traits::{DeviceRegistry, MicrophoneController, MicrophoneSessionParams};
-
-/// Replaced by the real core-backed microphone controller when background wiring lands.
-struct MicrophoneBridgePending;
-
-#[async_trait::async_trait]
-impl MicrophoneController for MicrophoneBridgePending {
-    async fn start(&self, _params: MicrophoneSessionParams) -> Result<(), String> {
-        Err("PC microphone service is not initialized".to_string())
-    }
-    async fn stop(&self, _device_id: &DeviceId) -> Result<(), String> {
-        Ok(())
-    }
-    async fn stop_all(&self) -> Result<(), String> {
-        Ok(())
-    }
-    fn is_active(&self, _device_id: &DeviceId) -> bool {
-        false
-    }
-}
+use crate::traits::{DeviceRegistry, MicrophoneController};
 use crate::trusted_devices::TrustedDeviceStore;
 
 struct PcPresenceProvider {
@@ -526,7 +508,12 @@ impl EngineReady {
         let adb_watchdog =
             spawn_adb_port_forwarding_watchdog(self.adb_shutdown_tx.clone());
 
-        let microphone: Arc<dyn MicrophoneController> = Arc::new(MicrophoneBridgePending);
+        let microphone: Arc<dyn MicrophoneController> = Arc::new(
+            MicrophoneControllerAdapter::new(
+                self.authorizer.clone(),
+                self.is_broadcasting.clone(),
+            ),
+        );
         device_watchdog::spawn_device_watchdog(
             &mut set,
             self.registry.clone(),
