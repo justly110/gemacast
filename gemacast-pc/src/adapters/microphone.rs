@@ -82,18 +82,15 @@ impl MicrophoneControllerAdapter {
 
     #[cfg(target_os = "windows")]
     async fn end_output_isolation(&self, device_id: &DeviceId) {
-        if let Ok(mut guards) = self.output_guards.lock().await
-            && let Some(mut guard) = guards.remove(device_id)
-        {
+        let mut guards = self.output_guards.lock().await;
+        if let Some(mut guard) = guards.remove(device_id) {
             let _ = guard.restore();
         }
     }
 
     #[cfg(target_os = "windows")]
     async fn clear_output_isolation(&self) {
-        if let Ok(mut guards) = self.output_guards.lock().await {
-            guards.clear();
-        }
+        self.output_guards.lock().await.clear();
     }
 }
 
@@ -119,7 +116,7 @@ impl MicrophoneController for MicrophoneControllerAdapter {
         let result = if let Some(manager) = guard.as_ref() {
             manager
                 .start_session(MicrophoneSessionSpec {
-                    device_id: params.device_id,
+                    device_id: params.device_id.clone(),
                     mode: params.mode,
                     remote_addr: params.remote_addr,
                     session_token: params.session_token,

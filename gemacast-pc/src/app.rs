@@ -129,6 +129,7 @@ pub fn run() {
 
     // Path to a downloaded update installer (set by UpdateReady event).
     let mut pending_installer: Option<PathBuf> = None;
+    let proxy_for_events = event_loop.create_proxy();
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
@@ -139,6 +140,7 @@ pub fn run() {
                     tray_event,
                     &mut tray_manager,
                     &command_tx,
+                    &proxy_for_events,
                     control_flow,
                     &mut pending_installer,
                 );

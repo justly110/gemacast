@@ -11,27 +11,31 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
 use tokio::sync::mpsc;
-use windows_sys::Win32::Foundation::HWND;
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{CreateSolidBrush, DeleteObject, FillRect, HBRUSH};
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::{
-    BM_GETCHECK, BM_SETCHECK, BST_CHECKED, BST_UNCHECKED, ICC_TAB_CLASSES, INITCOMMONCONTROLSEX,
-    InitCommonControlsEx, TCM_GETCURSEL, TCM_INSERTITEMW, TCIF_TEXT, TCITEMW, WC_EDITW,
-    WC_TABCONTROLW, WC_BUTTONW,
+    BST_CHECKED, BST_UNCHECKED, ICC_TAB_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx,
+    NMHDR, TCM_GETCURSEL, TCM_INSERTITEMW, TCIF_TEXT, TCITEMW, TCN_SELCHANGE, WC_BUTTONW,
+    WC_EDITW, WC_TABCONTROLW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BN_CLICKED, BS_AUTOCHECKBOX, BS_PUSHBUTTON, CW_USEDEFAULT, CreateWindowExW,
     DefWindowProcW, DestroyWindow, ES_AUTOHSCROLL, ES_MULTILINE, ES_READONLY, ES_WANTRETURN,
-    GetClientRect, GetModuleHandleW, HIWORD, IDC_ARROW, LoadCursorW, LOWORD,
-    NMHDR, RegisterClassW, SendMessageW, SetForegroundWindow, ShowWindow, SW_HIDE, SW_SHOW,
-    TCN_SELCHANGE, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY, WM_ERASEBKGND, WM_GETTEXT,
+    GetClientRect, HIWORD, IDC_ARROW, LoadCursorW, LOWORD,
+    RegisterClassW, SendMessageW, SetForegroundWindow, ShowWindow, SW_HIDE, SW_SHOW,
+    WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY, WM_ERASEBKGND, WM_GETTEXT,
     WM_GETTEXTLENGTH, WM_NOTIFY, WM_SETTEXT, WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS,
     WS_OVERLAPPEDWINDOW, WS_VISIBLE, WS_VSCROLL,
 };
 
-use crate::events::{AppCommand, PcUiState, TrayEvent};
+use crate::events::{AppCommand, PcUiState};
 
-const CLASS_NAME: &[u16] = utf16!("GemacastSettingsWindow");
-const WINDOW_TITLE: &[u16] = utf16!("Gemacast 状态与设置");
+const CLASS_NAME: &[u16] = b"G\0e\0m\0a\0c\0a\0s\0t\0S\0e\0t\0t\0i\0n\0g\0s\0W\0i\0n\0d\0o\0w\0\0";
+const WINDOW_TITLE: &[u16] = b"G\0e\0m\0a\0c\0a\0s\0t\0 \0\0";
+
+const BM_GETCHECK: u32 = 0x00F0;
+const BM_SETCHECK: u32 = 0x00F1;
 
 // Control identifiers
 const IDC_TAB: isize = 1;
@@ -39,7 +43,6 @@ const IDC_STATUS_TEXT: isize = 10;
 const IDC_ROUTING_TEXT: isize = 11;
 const IDC_TOGGLE_BROADCAST: isize = 12;
 const IDC_IDENTITY_TEXT: isize = 13;
-const IDC_PORTS_TEXT: isize = 14;
 const IDC_DEVICES_TEXT: isize = 20;
 const IDC_TRUSTED_TEXT: isize = 21;
 const IDC_DEVICE_ID_EDIT: isize = 22;
@@ -53,12 +56,13 @@ const IDC_SAVE_SETTINGS: isize = 34;
 const IDC_OPEN_CONFIG_DIR: isize = 35;
 const IDC_CLOSE: isize = 40;
 
-const CONTROL_COUNT: usize = 19;
+const CONTROL_COUNT: usize = 18;
 static CONTROL_HWNDS: [AtomicIsize; CONTROL_COUNT] = [const { AtomicIsize::new(0) }; CONTROL_COUNT];
 static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
 static BACKGROUND_BRUSH: AtomicIsize = AtomicIsize::new(0);
 static COMMAND_TX: OnceLock<mpsc::Sender<AppCommand>> = OnceLock::new();
 static WINDOW_REGISTERED: AtomicBool = AtomicBool::new(false);
+static CURRENT_BROADCASTING: AtomicBool = AtomicBool::new(true);
 
 fn control_id_index(id: isize) -> Option<usize> {
     let index = match id {
@@ -67,19 +71,18 @@ fn control_id_index(id: isize) -> Option<usize> {
         IDC_ROUTING_TEXT => 2,
         IDC_TOGGLE_BROADCAST => 3,
         IDC_IDENTITY_TEXT => 4,
-        IDC_PORTS_TEXT => 5,
-        IDC_DEVICES_TEXT => 6,
-        IDC_TRUSTED_TEXT => 7,
-        IDC_DEVICE_ID_EDIT => 8,
-        IDC_DISCONNECT_DEVICE => 9,
-        IDC_FORGET_TRUSTED => 10,
-        IDC_AUTOSTART => 11,
-        IDC_ISOLATE_OUTPUT => 12,
-        IDC_WARN_VIRTUAL => 13,
-        IDC_PROXY_EDIT => 14,
-        IDC_SAVE_SETTINGS => 15,
-        IDC_OPEN_CONFIG_DIR => 16,
-        IDC_CLOSE => 17,
+        IDC_DEVICES_TEXT => 5,
+        IDC_TRUSTED_TEXT => 6,
+        IDC_DEVICE_ID_EDIT => 7,
+        IDC_DISCONNECT_DEVICE => 8,
+        IDC_FORGET_TRUSTED => 9,
+        IDC_AUTOSTART => 10,
+        IDC_ISOLATE_OUTPUT => 11,
+        IDC_WARN_VIRTUAL => 12,
+        IDC_PROXY_EDIT => 13,
+        IDC_SAVE_SETTINGS => 14,
+        IDC_OPEN_CONFIG_DIR => 15,
+        IDC_CLOSE => 16,
         _ => return None,
     };
     Some(index)
@@ -107,7 +110,7 @@ fn set_text(hwnd: HWND, text: &str) {
     }
     let wide = to_utf16(text);
     unsafe {
-        SendMessageW(hwnd, WM_SETTEXT, 0, wide.as_ptr() as isize);
+        SendMessageW(hwnd, WM_SETTEXT, 0, wide.as_ptr() as LPARAM);
     }
 }
 
@@ -121,7 +124,9 @@ fn get_text(hwnd: HWND) -> String {
             return String::new();
         }
         let mut buf = vec![0u16; len + 1];
-        let copied = SendMessageW(hwnd, WM_GETTEXT, (len + 1) as usize, buf.as_mut_ptr() as isize) as usize;
+        let copied =
+            SendMessageW(hwnd, WM_GETTEXT, (len + 1) as WPARAM, buf.as_mut_ptr() as LPARAM)
+                as usize;
         buf.truncate(copied);
         String::from_utf16_lossy(&buf)
     }
@@ -134,7 +139,7 @@ fn set_checkbox(id: isize, checked: bool) {
             SendMessageW(
                 hwnd,
                 BM_SETCHECK,
-                if checked { BST_CHECKED } else { BST_UNCHECKED } as usize,
+                if checked { BST_CHECKED } else { BST_UNCHECKED } as WPARAM,
                 0,
             );
         }
@@ -146,7 +151,7 @@ fn checkbox_checked(id: isize) -> bool {
     if hwnd.is_null() {
         return false;
     }
-    unsafe { SendMessageW(hwnd, BM_GETCHECK, 0, 0) == BST_CHECKED as isize }
+    unsafe { SendMessageW(hwnd, BM_GETCHECK, 0, 0) == BST_CHECKED as LRESULT }
 }
 
 fn send_command(command: AppCommand) {
@@ -170,9 +175,9 @@ fn add_control(
     unsafe {
         let hwnd = CreateWindowExW(
             0,
-            class.as_ptr() as *const u16,
+            class.as_ptr(),
             wide_text.as_ptr(),
-            (WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | style) as i32,
+            WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | style,
             x,
             y,
             w,
@@ -199,17 +204,16 @@ fn add_tab_item(tab: HWND, index: usize, text: &str) {
         lParam: 0,
     };
     unsafe {
-        SendMessageW(tab, TCM_INSERTITEMW, index, &mut item as *mut _ as isize);
+        SendMessageW(tab, TCM_INSERTITEMW, index, &mut item as *mut _ as LPARAM);
     }
 }
 
-fn show_tab(tab_index: isize) {
+fn show_tab(tab_index: LRESULT) {
     let status_ids: &[isize] = &[
         IDC_STATUS_TEXT,
         IDC_ROUTING_TEXT,
         IDC_TOGGLE_BROADCAST,
         IDC_IDENTITY_TEXT,
-        IDC_PORTS_TEXT,
     ];
     let device_ids: &[isize] = &[
         IDC_DEVICES_TEXT,
@@ -228,7 +232,7 @@ fn show_tab(tab_index: isize) {
     ];
     let groups = [status_ids, device_ids, settings_ids];
     for (index, ids) in groups.iter().enumerate() {
-        let visible = index as isize == tab_index;
+        let visible = index as LRESULT == tab_index;
         for &id in *ids {
             let hwnd = control_hwnd(id);
             if !hwnd.is_null() {
@@ -240,7 +244,7 @@ fn show_tab(tab_index: isize) {
     }
 }
 
-unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: usize, lparam: isize) -> isize {
+unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     match msg {
         WM_CREATE => {
             unsafe {
@@ -249,7 +253,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: usize, lpara
                     0,
                     WC_TABCONTROLW,
                     std::ptr::null(),
-                    (WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS) as i32,
+                    WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
                     10,
                     10,
                     760,
@@ -264,188 +268,29 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: usize, lpara
                 add_tab_item(tab, 1, "设备");
                 add_tab_item(tab, 2, "设置");
 
-                // Status tab
-                add_control(
-                    hwnd,
-                    WC_EDITW,
-                    "",
-                    ES_MULTILINE | ES_READONLY | ES_WANTRETURN | WS_VSCROLL,
-                    24,
-                    52,
-                    730,
-                    160,
-                    IDC_STATUS_TEXT,
-                );
-                add_control(
-                    hwnd,
-                    WC_EDITW,
-                    "",
-                    ES_MULTILINE | ES_READONLY | ES_WANTRETURN | WS_VSCROLL,
-                    24,
-                    222,
-                    730,
-                    70,
-                    IDC_ROUTING_TEXT,
-                );
-                add_control(
-                    hwnd,
-                    WC_BUTTONW,
-                    "启动/停止串流",
-                    BS_PUSHBUTTON,
-                    24,
-                    304,
-                    150,
-                    30,
-                    IDC_TOGGLE_BROADCAST,
-                );
-                add_control(
-                    hwnd,
-                    WC_EDITW,
-                    "",
-                    ES_MULTILINE | ES_READONLY | ES_WANTRETURN | WS_VSCROLL,
-                    24,
-                    342,
-                    730,
-                    105,
-                    IDC_IDENTITY_TEXT,
-                );
+                let edit_style = ES_MULTILINE | ES_READONLY | ES_WANTRETURN | WS_VSCROLL;
+                let btn_style = BS_PUSHBUTTON as u32;
+                let check_style = BS_AUTOCHECKBOX as u32;
 
-                // Devices tab
-                add_control(
-                    hwnd,
-                    WC_EDITW,
-                    "",
-                    ES_MULTILINE | ES_READONLY | ES_WANTRETURN | WS_VSCROLL,
-                    24,
-                    52,
-                    730,
-                    200,
-                    IDC_DEVICES_TEXT,
-                );
-                add_control(
-                    hwnd,
-                    WC_EDITW,
-                    "",
-                    ES_MULTILINE | ES_READONLY | ES_WANTRETURN | WS_VSCROLL,
-                    24,
-                    260,
-                    730,
-                    105,
-                    IDC_TRUSTED_TEXT,
-                );
-                add_control(
-                    hwnd,
-                    WC_EDITW,
-                    "",
-                    ES_AUTOHSCROLL,
-                    24,
-                    378,
-                    300,
-                    26,
-                    IDC_DEVICE_ID_EDIT,
-                );
-                add_control(
-                    hwnd,
-                    WC_BUTTONW,
-                    "断开设备",
-                    BS_PUSHBUTTON,
-                    336,
-                    378,
-                    120,
-                    26,
-                    IDC_DISCONNECT_DEVICE,
-                );
-                add_control(
-                    hwnd,
-                    WC_BUTTONW,
-                    "移除信任",
-                    BS_PUSHBUTTON,
-                    466,
-                    378,
-                    120,
-                    26,
-                    IDC_FORGET_TRUSTED,
-                );
+                add_control(hwnd, WC_EDITW, "", edit_style, 24, 52, 730, 160, IDC_STATUS_TEXT);
+                add_control(hwnd, WC_EDITW, "", edit_style, 24, 222, 730, 70, IDC_ROUTING_TEXT);
+                add_control(hwnd, WC_BUTTONW, "启动/停止串流", btn_style, 24, 304, 150, 30, IDC_TOGGLE_BROADCAST);
+                add_control(hwnd, WC_EDITW, "", edit_style, 24, 342, 730, 105, IDC_IDENTITY_TEXT);
 
-                // Settings tab
-                add_control(
-                    hwnd,
-                    WC_BUTTONW,
-                    "开机自启动",
-                    BS_AUTOCHECKBOX,
-                    24,
-                    56,
-                    300,
-                    26,
-                    IDC_AUTOSTART,
-                );
-                add_control(
-                    hwnd,
-                    WC_BUTTONW,
-                    "麦克风开启时临时隔离虚拟默认输出",
-                    BS_AUTOCHECKBOX,
-                    24,
-                    92,
-                    480,
-                    26,
-                    IDC_ISOLATE_OUTPUT,
-                );
-                add_control(
-                    hwnd,
-                    WC_BUTTONW,
-                    "默认输出指向虚拟线缆时显示告警",
-                    BS_AUTOCHECKBOX,
-                    24,
-                    128,
-                    480,
-                    26,
-                    IDC_WARN_VIRTUAL,
-                );
-                add_control(
-                    hwnd,
-                    WC_EDITW,
-                    "",
-                    ES_AUTOHSCROLL,
-                    24,
-                    178,
-                    460,
-                    26,
-                    IDC_PROXY_EDIT,
-                );
-                add_control(
-                    hwnd,
-                    WC_BUTTONW,
-                    "保存设置",
-                    BS_PUSHBUTTON,
-                    24,
-                    220,
-                    130,
-                    32,
-                    IDC_SAVE_SETTINGS,
-                );
-                add_control(
-                    hwnd,
-                    WC_BUTTONW,
-                    "打开配置目录",
-                    BS_PUSHBUTTON,
-                    168,
-                    220,
-                    150,
-                    32,
-                    IDC_OPEN_CONFIG_DIR,
-                );
+                add_control(hwnd, WC_EDITW, "", edit_style, 24, 52, 730, 200, IDC_DEVICES_TEXT);
+                add_control(hwnd, WC_EDITW, "", edit_style, 24, 260, 730, 105, IDC_TRUSTED_TEXT);
+                add_control(hwnd, WC_EDITW, "", ES_AUTOHSCROLL as u32, 24, 378, 300, 26, IDC_DEVICE_ID_EDIT);
+                add_control(hwnd, WC_BUTTONW, "断开设备", btn_style, 336, 378, 120, 26, IDC_DISCONNECT_DEVICE);
+                add_control(hwnd, WC_BUTTONW, "移除信任", btn_style, 466, 378, 120, 26, IDC_FORGET_TRUSTED);
 
-                add_control(
-                    hwnd,
-                    WC_BUTTONW,
-                    "关闭",
-                    BS_PUSHBUTTON,
-                    680,
-                    472,
-                    90,
-                    30,
-                    IDC_CLOSE,
-                );
+                add_control(hwnd, WC_BUTTONW, "开机自启动", check_style, 24, 56, 300, 26, IDC_AUTOSTART);
+                add_control(hwnd, WC_BUTTONW, "麦克风开启时临时隔离虚拟默认输出", check_style, 24, 92, 480, 26, IDC_ISOLATE_OUTPUT);
+                add_control(hwnd, WC_BUTTONW, "默认输出指向虚拟线缆时显示告警", check_style, 24, 128, 480, 26, IDC_WARN_VIRTUAL);
+                add_control(hwnd, WC_EDITW, "", ES_AUTOHSCROLL as u32, 24, 178, 460, 26, IDC_PROXY_EDIT);
+                add_control(hwnd, WC_BUTTONW, "保存设置", btn_style, 24, 220, 130, 32, IDC_SAVE_SETTINGS);
+                add_control(hwnd, WC_BUTTONW, "打开配置目录", btn_style, 168, 220, 150, 32, IDC_OPEN_CONFIG_DIR);
+
+                add_control(hwnd, WC_BUTTONW, "关闭", btn_style, 680, 472, 90, 30, IDC_CLOSE);
                 show_tab(0);
             }
             0
@@ -455,7 +300,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: usize, lpara
                 let brush = BACKGROUND_BRUSH.load(Ordering::Acquire) as HBRUSH;
                 if !brush.is_null() {
                     let mut rect = std::mem::zeroed();
-                    windows_sys::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut rect);
+                    GetClientRect(hwnd, &mut rect);
                     FillRect(wparam as HWND, &rect, brush);
                 }
             }
@@ -520,9 +365,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: usize, lpara
                 && header.code == TCN_SELCHANGE
                 && header.hwndFrom == control_hwnd(IDC_TAB)
             {
-                let selected = unsafe {
-                    SendMessageW(control_hwnd(IDC_TAB), TCM_GETCURSEL, 0, 0)
-                };
+                let selected = unsafe { SendMessageW(control_hwnd(IDC_TAB), TCM_GETCURSEL, 0, 0) };
                 show_tab(selected);
             }
             0
@@ -542,8 +385,6 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: usize, lpara
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
     }
 }
-
-static CURRENT_BROADCASTING: AtomicBool = AtomicBool::new(true);
 
 /// Show (or create) the status/settings window on the main tao thread.
 pub fn show(command_tx: mpsc::Sender<AppCommand>) {
@@ -571,7 +412,9 @@ pub fn show(command_tx: mpsc::Sender<AppCommand>) {
             BACKGROUND_BRUSH.store(brush as isize, Ordering::Release);
             let class = WNDCLASSW {
                 style: 0,
-                lpfnWndProc: Some(window_proc as WNDPROC),
+                lpfnWndProc: Some(window_proc),
+                cbClsExtra: 0,
+                cbWndExtra: 0,
                 hInstance: instance,
                 hIcon: std::ptr::null_mut(),
                 hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
@@ -592,7 +435,7 @@ pub fn show(command_tx: mpsc::Sender<AppCommand>) {
             0,
             CLASS_NAME.as_ptr(),
             WINDOW_TITLE.as_ptr(),
-            WS_OVERLAPPEDWINDOW as i32,
+            WS_OVERLAPPEDWINDOW,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             800,
