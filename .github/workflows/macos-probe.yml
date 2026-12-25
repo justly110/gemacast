@@ -1,0 +1,14 @@
+name: macOS Runner Probe
+on:
+  push:
+    branches: [feat/phone-microphone]
+    paths: ['.github/workflows/macos-probe.yml']
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-13, macos-15]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - run: uname -a
