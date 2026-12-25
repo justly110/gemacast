@@ -527,8 +527,8 @@ mod tests {
 
     #[tokio::test]
     async fn kick_broadcast_stop_and_stop_all_terminate_reverse_sessions() {
-        use gemacast_core::domain::types::ConnectionMode;
         use crate::traits::MicrophoneSessionParams;
+        use gemacast_core::domain::types::ConnectionMode;
 
         let registry = Arc::new(MockDeviceRegistry::with_device(
             "phone-mic",
@@ -537,12 +537,8 @@ mod tests {
         let audio = Arc::new(MockAudioController::new());
         let notifier = Arc::new(MockDeviceNotifier::new());
         let mic = Arc::new(MockMicrophoneController::new());
-        let mut handler = make_handler(
-            registry,
-            Arc::new(MockTrayNotifier::new()),
-            audio,
-            notifier,
-        );
+        let mut handler =
+            make_handler(registry, Arc::new(MockTrayNotifier::new()), audio, notifier);
         handler.microphone = mic.clone();
 
         let device_id = DeviceId("phone-mic".into());
@@ -563,7 +559,10 @@ mod tests {
 
         mic.start(start_mic()).await.unwrap();
         handler
-            .handle(AppCommand::StopBroadcasting, &mut BroadcasterState::default())
+            .handle(
+                AppCommand::StopBroadcasting,
+                &mut BroadcasterState::default(),
+            )
             .await;
         assert!(!mic.is_active(&device_id));
 
@@ -573,9 +572,16 @@ mod tests {
             .await;
         assert!(!mic.is_active(&device_id));
         let calls = mic.take_calls();
-        assert!(calls.iter().any(|call| matches!(call, MicrophoneCall::Stop { .. })));
+        assert!(
+            calls
+                .iter()
+                .any(|call| matches!(call, MicrophoneCall::Stop { .. }))
+        );
         assert_eq!(
-            calls.iter().filter(|call| matches!(call, MicrophoneCall::StopAll)).count(),
+            calls
+                .iter()
+                .filter(|call| matches!(call, MicrophoneCall::StopAll))
+                .count(),
             2
         );
     }

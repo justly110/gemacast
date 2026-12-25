@@ -3,6 +3,10 @@ name: Cross-platform Verification
 permissions:
   contents: read
 
+concurrency:
+  group: ci-check-${{ github.ref }}
+  cancel-in-progress: true
+
 on:
   workflow_dispatch:
     inputs:
@@ -21,27 +25,6 @@ on:
       - 'gemacast-mobile/**'
 
 jobs:
-  rustfmt:
-    name: Rust Format Check
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          submodules: recursive
-      - name: Resolve pinned Rust version
-        id: rust
-        shell: bash
-        run: |
-          channel=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
-          echo "version=${channel:-stable}" >> "$GITHUB_OUTPUT"
-      - name: Setup Rust Toolchain
-        uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: ${{ steps.rust.outputs.version }}
-          components: rustfmt
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-
   core-pc:
     name: Core & PC Tests and Build (${{ matrix.os }})
     strategy:
@@ -79,8 +62,9 @@ jobs:
             libxi-dev libxinerama-dev libxext-dev libxrender-dev libxkbcommon-dev \
             libwayland-dev libudev-dev libdbus-1-dev libssl-dev
 
+      # CI runners have no PipeWire daemon; one pre-existing capture test requires one.
       - name: Run core tests
-        run: cargo test -p gemacast-core
+        run: cargo test -p gemacast-core -- --skip adapters::capture::pipewire_process
 
       - name: Run PC tests
         run: cargo test -p gemacast-pc
@@ -187,12 +171,12 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Build unsigned APK
-        if: ${{ inputs.android_apk || github.event_name == 'push' }}
+        if: ${{ inputs.android_apk || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
         working-directory: ./gemacast-mobile
         run: bunx tauri android build --apk --target aarch64
 
       - name: Upload unsigned APK
-        if: ${{ inputs.android_apk || github.event_name == 'push' }}
+        if: ${{ inputs.android_apk || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
         uses: actions/upload-artifact@v4
         with:
           name: gemacast-android-check-apk

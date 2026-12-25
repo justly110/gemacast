@@ -1635,7 +1635,11 @@ mod tests {
         let mic_presence = rx.await.unwrap().unwrap();
         let mic_token = mic_presence.session_token.clone().unwrap();
         assert_ne!(mic_token, speaker_token);
-        assert!(authorizer.authenticate(&device_id, &speaker_token).is_none());
+        assert!(
+            authorizer
+                .authenticate(&device_id, &speaker_token)
+                .is_none()
+        );
         assert!(authorizer.authenticate(&device_id, &mic_token).is_some());
         assert!(mic.is_active(&device_id));
         assert!(matches!(
@@ -1665,11 +1669,16 @@ mod tests {
             mic.take_calls().as_slice(),
             [MicrophoneCall::Stop { device_id: stopped }] if stopped == &device_id
         ));
-        assert!(audio
-            .take_calls()
-            .iter()
-            .any(|call| matches!(call, AudioCall::Subscribe { .. })));
-        assert_ne!(back_to_speaker.session_token.as_deref(), Some(mic_token.as_str()));
+        assert!(
+            audio
+                .take_calls()
+                .iter()
+                .any(|call| matches!(call, AudioCall::Subscribe { .. }))
+        );
+        assert_ne!(
+            back_to_speaker.session_token.as_deref(),
+            Some(mic_token.as_str())
+        );
     }
 
     #[tokio::test]

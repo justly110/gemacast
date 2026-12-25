@@ -317,10 +317,9 @@ pub mod mocks {
         }
 
         async fn stop(&self, device_id: &DeviceId) -> Result<(), String> {
-            self.calls
-                .lock()
-                .unwrap()
-                .push(MicrophoneCall::Stop { device_id: device_id.clone() });
+            self.calls.lock().unwrap().push(MicrophoneCall::Stop {
+                device_id: device_id.clone(),
+            });
             self.active.lock().unwrap().remove(device_id);
             Ok(())
         }
