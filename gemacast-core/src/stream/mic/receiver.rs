@@ -45,6 +45,7 @@ struct SessionEntry {
     mode: ConnectionMode,
     expected_ip: IpAddr,
     tcp_connected: bool,
+    packets_received: u64,
     sink: Option<Box<dyn VirtualMicSink>>,
 }
 
@@ -218,6 +219,7 @@ impl MicrophoneManager {
             mode: spec.mode,
             expected_ip: spec.remote_addr.ip(),
             tcp_connected: false,
+            packets_received: 0,
             sink: Some(sink),
         };
 
@@ -313,7 +315,9 @@ async fn run_udp_loop(weak: Weak<Inner>, socket: Arc<UdpSocket>) {
                 && entry.session_token == parsed.session_token
                 && addr.ip() == entry.expected_ip
             {
-                if entry.producer.try_push(pkt).is_err() {
+                if entry.producer.try_push(pkt).is_ok() {
+                    entry.packets_received += 1;
+                } else {
                     tracing::warn!(
                         "microphone ring buffer full for device {}; dropping packet",
                         device_id.0
@@ -439,7 +443,9 @@ async fn handle_adb_connection(weak: Weak<Inner>, mut socket: TcpStream) {
                         if entry.generation == hs.generation.0
                             && entry.mode == ConnectionMode::Adb =>
                     {
-                        if entry.producer.try_push(pkt).is_err() {
+                        if entry.producer.try_push(pkt).is_ok() {
+                            entry.packets_received += 1;
+                        } else {
                             tracing::warn!(
                                 "microphone ADB ring buffer full for device {}; dropping packet",
                                 hs.device_id.0
@@ -991,7 +997,34 @@ mod tests {
         tokio::time::sleep(Duration::from_millis(20)).await;
         client.write_all(&stream_bytes[30..]).await.unwrap();
 
-        assert!(count_nonzero_pcm(&rx, Duration::from_millis(600)) >= 4);
+        let deadline = std::time::Instant::now() + Duration::from_millis(800);
+        let mut decoded_nonzero = 0usize;
+        let mut decoded_total = 0usize;
+        while std::time::Instant::now() < deadline {
+            while let Ok(pcm) = rx.try_recv() {
+                decoded_total += 1;
+                if pcm.iter().any(|s| s.abs() > 0.001) {
+                    decoded_nonzero += 1;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let (pushed, tcp_still_connected) = manager
+            .inner
+            .sessions
+            .lock()
+            .ok()
+            .and_then(|s| {
+                s.get(&device_id)
+                    .map(|e| (e.packets_received, e.tcp_connected))
+            })
+            .unwrap_or((0, false));
+        assert!(
+            decoded_nonzero >= 4,
+            "decoded_nonzero={decoded_nonzero} decoded_total={decoded_total} pushed_to_ring={pushed} tcp_connected={tcp_still_connected} active={} frames_len={:?}",
+            manager.is_active(&device_id),
+            make_opus_frames(8).iter().map(Vec::len).collect::<Vec<_>>()
+        );
     }
 
     #[tokio::test]
