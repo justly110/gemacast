@@ -1,4 +1,5 @@
 pub mod framer;
+pub mod mic_handshake;
 pub mod reverse;
 pub mod server;
 
