@@ -61,18 +61,6 @@ jobs:
       - name: Run PC tests
         run: cargo test -p gemacast-pc
 
-      - name: Build PC release binary
-        run: cargo build --release -p gemacast-pc
-
-      - name: Upload PC release binary
-        uses: actions/upload-artifact@v4
-        with:
-          name: gemacast-pc-${{ runner.os }}
-          path: |
-            target/release/gemacast-pc
-            target/release/gemacast-pc.exe
-          if-no-files-found: ignore
-          retention-days: 7
 
   mobile-tests:
     name: Mobile Rust Service Unit Tests
