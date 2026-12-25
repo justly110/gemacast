@@ -22,7 +22,7 @@ use windows_sys::Win32::UI::Controls::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BN_CLICKED, BS_AUTOCHECKBOX, BS_PUSHBUTTON, CW_USEDEFAULT, CreateWindowExW,
     DefWindowProcW, DestroyWindow, ES_AUTOHSCROLL, ES_MULTILINE, ES_READONLY, ES_WANTRETURN,
-    GetClientRect, HIWORD, IDC_ARROW, LoadCursorW, LOWORD,
+    GetClientRect, IDC_ARROW, LoadCursorW,
     RegisterClassW, SendMessageW, SetForegroundWindow, ShowWindow, SW_HIDE, SW_SHOW,
     WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY, WM_ERASEBKGND, WM_GETTEXT,
     WM_GETTEXTLENGTH, WM_NOTIFY, WM_SETTEXT, WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS,
@@ -31,11 +31,9 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 use crate::events::{AppCommand, PcUiState};
 
-const CLASS_NAME: &[u16] = b"G\0e\0m\0a\0c\0a\0s\0t\0S\0e\0t\0t\0i\0n\0g\0s\0W\0i\0n\0d\0o\0w\0\0";
-const WINDOW_TITLE: &[u16] = b"G\0e\0m\0a\0c\0a\0s\0t\0 \0\0";
-
 const BM_GETCHECK: u32 = 0x00F0;
 const BM_SETCHECK: u32 = 0x00F1;
+const WINDOW_STYLE: u32 = (WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS) as u32;
 
 // Control identifiers
 const IDC_TAB: isize = 1;
@@ -162,7 +160,7 @@ fn send_command(command: AppCommand) {
 
 fn add_control(
     parent: HWND,
-    class: &[u16],
+    class: windows_sys::core::PCWSTR,
     text: &str,
     style: u32,
     x: i32,
@@ -175,9 +173,9 @@ fn add_control(
     unsafe {
         let hwnd = CreateWindowExW(
             0,
-            class.as_ptr(),
+            class,
             wide_text.as_ptr(),
-            WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | style,
+            WINDOW_STYLE | style,
             x,
             y,
             w,
@@ -253,7 +251,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
                     0,
                     WC_TABCONTROLW,
                     std::ptr::null(),
-                    WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
+                    WINDOW_STYLE,
                     10,
                     10,
                     760,
@@ -268,7 +266,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
                 add_tab_item(tab, 1, "设备");
                 add_tab_item(tab, 2, "设置");
 
-                let edit_style = ES_MULTILINE | ES_READONLY | ES_WANTRETURN | WS_VSCROLL;
+                let edit_style = ((ES_MULTILINE | ES_READONLY | ES_WANTRETURN) as u32)
+                    | (WS_VSCROLL as u32);
                 let btn_style = BS_PUSHBUTTON as u32;
                 let check_style = BS_AUTOCHECKBOX as u32;
 
@@ -307,8 +306,8 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             1
         }
         WM_COMMAND => {
-            let id = LOWORD(wparam) as isize;
-            let notification = HIWORD(wparam);
+            let id = (wparam & 0xFFFF) as isize;
+            let notification = (wparam >> 16) as u16;
             if notification == BN_CLICKED {
                 match id {
                     IDC_CLOSE => {
@@ -406,6 +405,8 @@ pub fn show(command_tx: mpsc::Sender<AppCommand>) {
         };
         InitCommonControlsEx(&init);
 
+        let class_name = to_utf16("GemacastSettingsWindow");
+        let window_title = to_utf16("Gemacast 状态与设置");
         if !WINDOW_REGISTERED.swap(true, Ordering::AcqRel) {
             let instance = GetModuleHandleW(std::ptr::null());
             let brush = CreateSolidBrush(0xF4F6F9);
@@ -420,7 +421,7 @@ pub fn show(command_tx: mpsc::Sender<AppCommand>) {
                 hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
                 hbrBackground: std::ptr::null_mut(),
                 lpszMenuName: std::ptr::null(),
-                lpszClassName: CLASS_NAME.as_ptr(),
+                lpszClassName: class_name.as_ptr(),
             };
             if RegisterClassW(&class) == 0 {
                 WINDOW_REGISTERED.store(false, Ordering::Release);
@@ -433,9 +434,9 @@ pub fn show(command_tx: mpsc::Sender<AppCommand>) {
 
         let hwnd = CreateWindowExW(
             0,
-            CLASS_NAME.as_ptr(),
-            WINDOW_TITLE.as_ptr(),
-            WS_OVERLAPPEDWINDOW,
+            class_name.as_ptr(),
+            window_title.as_ptr(),
+            WS_OVERLAPPEDWINDOW as u32,
             CW_USEDEFAULT,
             CW_USEDEFAULT,
             800,
