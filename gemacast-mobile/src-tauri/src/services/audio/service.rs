@@ -389,6 +389,30 @@ impl AudioService {
         self.session.microphone_session_status().await
     }
 
+    #[cfg(not(target_os = "android"))]
+    pub fn microphone_status_blocking(&self) -> MicrophoneSessionStatus {
+        let mut status = MicrophoneSessionStatus {
+            active: self.is_microphone_active.load(Ordering::Relaxed),
+            ..MicrophoneSessionStatus::default()
+        };
+        if let Some(session) = self
+            .session
+            .as_any()
+            .and_then(|s| s.downcast_ref::<crate::adapters::TokioSessionManager>())
+        {
+            status = session.microphone_status_snapshot();
+        }
+        status
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn microphone_status_blocking(&self) -> MicrophoneSessionStatus {
+        MicrophoneSessionStatus {
+            active: self.is_microphone_active.load(Ordering::Relaxed),
+            ..MicrophoneSessionStatus::default()
+        }
+    }
+
     pub fn start_link_recovery(&self, ip: IpAddr, device_id: DeviceId) {
         self.start_link_recovery_paced(ip, device_id, RECOVERY_PROBE_INTERVAL, RECOVERY_BUDGET);
     }

@@ -425,7 +425,7 @@ pub mod mocks {
 
         pub fn set_session_credentials(&self, credentials: Option<(&str, u64)>) {
             *self.session_credentials.lock().unwrap() =
-                credentials.map(|(token, gen)| (token.to_string(), SessionGeneration(gen)));
+                credentials.map(|(token, generation)| (token.to_string(), SessionGeneration(generation)));
         }
 
         pub fn with_pc_output_volume(self, level: f32) -> Self {

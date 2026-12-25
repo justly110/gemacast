@@ -110,10 +110,32 @@ impl TokioSessionManager {
         self.microphone_factory = factory;
         self
     }
+
+    pub fn microphone_status_snapshot(&self) -> MicrophoneSessionStatus {
+        match self.microphone_session.try_lock() {
+            Ok(guard) => match guard.as_ref() {
+                Some(entry) => MicrophoneSessionStatus {
+                    active: entry.backend.is_active(),
+                    muted: entry.backend.is_muted(),
+                    input_level: entry.backend.input_level(),
+                    device_id: Some(entry.device_id.clone()),
+                    device_name: Some(entry.device_name.clone()),
+                    mode: Some(entry.mode),
+                    ip: Some(entry.ip.clone()),
+                },
+                None => MicrophoneSessionStatus::default(),
+            },
+            Err(_) => MicrophoneSessionStatus::default(),
+        }
+    }
 }
 
 #[async_trait]
 impl SessionManager for TokioSessionManager {
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        Some(self)
+    }
+
     async fn start_session(&self, params: SessionParams) -> Result<(), String> {
         // Playback and microphone directions are mutually exclusive.
         self.stop_microphone_session().await;
@@ -391,6 +413,7 @@ mod tests {
     };
     use gemacast_core::control::SessionGeneration;
     use std::sync::Mutex;
+    use std::sync::atomic::AtomicBool;
 
     #[derive(Default)]
     struct FakeBackendState {
@@ -454,11 +477,11 @@ mod tests {
 
     fn make_manager() -> (TokioSessionManager, Arc<FakeBackendState>, Arc<Mutex<usize>>) {
         let state = Arc::new(FakeBackendState::default());
+        let starts = Arc::new(Mutex::new(0));
         let factory = Arc::new(FakeFactory {
             state: state.clone(),
-            starts: Mutex::new(0),
+            starts: starts.clone(),
         });
-        let starts = factory.starts.clone();
         let client = Arc::new(MockStreamerControlClient::new());
         let manager = TokioSessionManager::new(
             Arc::new(MockFrontendNotifier::new()),

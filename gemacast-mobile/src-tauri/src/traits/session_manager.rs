@@ -54,6 +54,10 @@ pub trait SessionManager: Send + Sync {
     /// Get a snapshot of the active session's metadata.
     async fn session_info(&self) -> Option<SessionInfo>;
 
+    fn as_any(&self) -> Option<&dyn std::any::Any> {
+        None
+    }
+
     /// Update the stored bitrate on the active session.
     async fn update_bitrate(&self, bitrate: Option<i32>);
 
