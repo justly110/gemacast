@@ -62,7 +62,7 @@ fi
 # firewalld cannot be checked the same way - the daemon is not running here.
 if command -v ufw &>/dev/null; then
   ADDED=$(sudo ufw show added 2>/dev/null || true)
-  if echo "$ADDED" | grep -q "23555,23556/udp" && echo "$ADDED" | grep -q "23559/tcp"; then
+  if echo "$ADDED" | grep -q "23555,23556,23560/udp" && echo "$ADDED" | grep -q "23559/tcp"; then
     echo "PASS: postinst added the ufw rules"
   else
     echo "FAIL: ufw rules missing after install"; ERRORS=$((ERRORS+1))
@@ -78,10 +78,10 @@ else
   echo "FAIL: /etc/sysctl.d/99-gemacast.conf not created"; ERRORS=$((ERRORS+1))
 fi
 
-if sysctl -n net.ipv4.ip_local_reserved_ports 2>/dev/null | grep -q "23555-23559"; then
-  echo "PASS: 23555-23559 reserved in the running kernel"
+if sysctl -n net.ipv4.ip_local_reserved_ports 2>/dev/null | grep -q "23555-23561"; then
+  echo "PASS: 23555-23561 reserved in the running kernel"
 else
-  echo "FAIL: 23555-23559 not in ip_local_reserved_ports"; ERRORS=$((ERRORS+1))
+  echo "FAIL: 23555-23561 not in ip_local_reserved_ports"; ERRORS=$((ERRORS+1))
 fi
 
 # Maintainer scripts present in the package (they run during install, so they are
@@ -154,7 +154,7 @@ fi
 
 if command -v ufw &>/dev/null; then
   ADDED=$(sudo ufw show added 2>/dev/null || true)
-  if echo "$ADDED" | grep -q "23555,23556/udp"; then
+  if echo "$ADDED" | grep -q "23555,23556,23560/udp"; then
     echo "FAIL: ufw rules survived uninstall"; ERRORS=$((ERRORS+1))
   else
     echo "PASS: ufw rules removed"
@@ -167,8 +167,8 @@ else
   echo "PASS: sysctl drop-in removed"
 fi
 
-if sysctl -n net.ipv4.ip_local_reserved_ports 2>/dev/null | grep -q "23555-23559"; then
-  echo "FAIL: 23555-23559 still reserved in the running kernel"; ERRORS=$((ERRORS+1))
+if sysctl -n net.ipv4.ip_local_reserved_ports 2>/dev/null | grep -q "23555-23561"; then
+  echo "FAIL: 23555-23561 still reserved in the running kernel"; ERRORS=$((ERRORS+1))
 else
   echo "PASS: port reservation cleared"
 fi

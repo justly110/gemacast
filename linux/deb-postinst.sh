@@ -1,9 +1,10 @@
 #!/bin/sh
 # Gemacast .deb postinst — best-effort firewall and port configuration.
 #
-# Opens the inbound-LAN ports (UDP 23555 discovery, UDP 23556 audio, TCP 23559
-# control/TLS) so a phone on the same network can discover and stream from this
-# PC. Mirrors the Windows MSI's firewall rules; without it, discovery silently
+# Opens the inbound-LAN ports (UDP 23555 discovery, UDP 23556 audio,
+# UDP 23560 phone microphone, TCP 23559 control/TLS) so a phone on the same
+# network can discover and stream from this PC. Mirrors the Windows MSI's
+# firewall rules; without it, discovery silently
 # fails on default-blocking firewalls (notably Fedora, where firewalld is on).
 # Also reserves the port block against ephemeral allocation.
 #
@@ -27,7 +28,7 @@ case "$1" in
 
         # ufw (Debian/Ubuntu). Idempotent — ufw skips a rule it already has.
         if command -v ufw >/dev/null 2>&1; then
-            ufw allow 23555,23556/udp >/dev/null 2>&1 || true
+            ufw allow 23555,23556,23560/udp >/dev/null 2>&1 || true
             ufw allow 23559/tcp >/dev/null 2>&1 || true
         fi
 
@@ -36,8 +37,8 @@ case "$1" in
         # overwrite: the sysctl is one list and another package may own entries.
         reserved=$(sysctl -n net.ipv4.ip_local_reserved_ports 2>/dev/null || true)
         case ",${reserved}," in
-            *",23555-23559,"*) ;;
-            *) reserved="${reserved:+${reserved},}23555-23559" ;;
+            *",23555-23561,"*) ;;
+            *) reserved="${reserved:+${reserved},}23555-23561" ;;
         esac
         mkdir -p /etc/sysctl.d 2>/dev/null || true
         printf 'net.ipv4.ip_local_reserved_ports = %s\n' "$reserved" \

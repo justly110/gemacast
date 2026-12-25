@@ -79,7 +79,7 @@ xattr -d com.apple.quarantine /Applications/Gemacast.app
 | 功能 | 说明 |
 |---|---|
 | 音频捕获 | 捕获整个桌面音频，或仅捕获单个应用的音频 |
-| 手机作为麦克风 | 安卓手机采集麦克风并向电脑传输（首版 Windows 电脑端需自行安装 [VB-CABLE](https://vb-audio.com/Cable/)，目标端点名为 `CABLE Input`；与同一手机的电脑音箱下行流互斥） |
+| 手机作为麦克风 | 安卓手机采集麦克风并向电脑传输（与同一手机的电脑音箱下行流互斥；Windows 需自行安装 [VB-CABLE](https://vb-audio.com/Cable/) `CABLE Input`，macOS 需自行安装 [BlackHole 2ch](https://existential.audio/blackhole/)，Linux 需 PipeWire + pipewire-pulse 并自动创建 `Gemacast Mic` 虚拟 source） |
 | 编码格式 | Opus LowDelay/CELT，10-512 kbps；或 48 kHz 立体声未压缩 PCM |
 | 多设备 | 同时推流到多台安卓设备，各自独立设置 |
 | 安全配对 | TLS 控制通道，配合 ECDSA P-256 设备认证与 6 位配对码 |
@@ -99,6 +99,8 @@ Gemacast 在电脑上使用四个入站端口。在 Wi-Fi 与 USB 网络共享�
 ADB 连接（TCP 23557、23558、23561）通过 `adb reverse` 走回环地址，无需防火墙规则。
 
 **Windows**：MSI 安装程序会自动创建规则。便携版需要手动在 Windows 防火墙中放行这些端口。
+
+**macOS**：在系统防火墙中放行上述端口，或临时关闭防火墙；音频端点 `BlackHole 2ch` 需自行从官方地址安装，Gemacast 不会下载或静默安装驱动，也不会向默认扬声器输出。
 
 **Linux（ufw）**：
 ```bash

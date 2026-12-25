@@ -143,6 +143,10 @@ fn firewall_advice(firewalld: Option<(&str, &str)>, ufw: Option<&str>) -> Option
             "\n\nufw:\nsudo ufw allow {disc},{audio},{mic}/udp && sudo ufw allow {ctrl}/tcp"
         ));
     }
+    #[cfg(target_os = "macos")]
+    msg.push_str(&format!(
+        "\n\nmacOS (pf):\nsudo pfctl -a gemacast -f - <<'EOF'\npass in proto udp from any to any port {disc}\npass in proto udp from any to any port {audio}\npass in proto udp from any to any port {mic}\npass in proto tcp from any to any port {ctrl}\nEOF\nsudo pfctl -a gemacast -e"
+    ));
     msg.push_str("\n\nOr connect over USB instead, which needs no firewall change.");
 
     Some(msg)

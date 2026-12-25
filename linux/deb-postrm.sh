@@ -17,7 +17,7 @@ case "$1" in
         fi
 
         if command -v ufw >/dev/null 2>&1; then
-            ufw delete allow 23555,23556/udp >/dev/null 2>&1 || true
+            ufw delete allow 23555,23556,23560/udp >/dev/null 2>&1 || true
             ufw delete allow 23559/tcp >/dev/null 2>&1 || true
         fi
 
@@ -26,7 +26,7 @@ case "$1" in
         # rejects an empty value, which is the common case.
         rm -f /etc/sysctl.d/99-gemacast.conf
         reserved=$(sysctl -n net.ipv4.ip_local_reserved_ports 2>/dev/null || true)
-        reserved=$(printf '%s' "$reserved" | tr ',' '\n' | grep -vx '23555-23559' | tr '\n' ',')
+        reserved=$(printf '%s' "$reserved" | tr ',' '\n' | grep -vx '23555-23561' | tr '\n' ',')
         printf '%s\n' "${reserved%,}" \
             > /proc/sys/net/ipv4/ip_local_reserved_ports 2>/dev/null || true
         ;;

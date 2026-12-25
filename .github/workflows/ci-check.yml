@@ -16,7 +16,7 @@ on:
         required: false
         default: false
   push:
-    branches: [main, feat/phone-microphone]
+    branches: [main]
     paths:
       - '.github/workflows/ci-check.yml'
       - 'Cargo.toml'
@@ -26,11 +26,11 @@ on:
 
 jobs:
   core-pc:
-    name: Core & PC Tests and Build (${{ matrix.os }})
+    name: Core & PC Tests (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest]
+        os: [windows-latest, ubuntu-24.04, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -55,11 +55,35 @@ jobs:
           cache-on-failure: true
 
       # CI runners have no PipeWire daemon; one pre-existing capture test requires one.
+      - name: Install Linux system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libasound2-dev libpipewire-0.3-dev libspa-0.2-dev libclang-dev clang \
+            pkg-config libgtk-3-dev libx11-dev libxrandr-dev libxcursor-dev \
+            libxi-dev libxinerama-dev libxext-dev libxrender-dev libxkbcommon-dev \
+            libwayland-dev libudev-dev libdbus-1-dev libssl-dev libxdo-dev \
+            libayatana-appindicator3-dev librsvg2-dev
+
       - name: Run core tests
         run: cargo test -p gemacast-core -- --skip adapters::capture::pipewire_process
 
       - name: Run PC tests
         run: cargo test -p gemacast-pc
+
+      - name: Build PC release binary
+        run: cargo build --release -p gemacast-pc
+
+      - name: Upload PC release binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: gemacast-pc-${{ runner.os }}
+          path: |
+            target/release/gemacast-pc
+            target/release/gemacast-pc.exe
+          if-no-files-found: ignore
+          retention-days: 7
 
 
   mobile-tests:
