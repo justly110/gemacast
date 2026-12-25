@@ -1170,7 +1170,7 @@ mod tests {
         let mut encoded_rx = audio_broadcast_tx.subscribe();
         let frame = vec![0.5f32; crate::audio::OPUS_FRAME_SAMPLES];
 
-        let mut first = Vec::new();
+        let mut first_len = 0usize;
         for _ in 0..20 {
             producer.push_slice(&frame);
             notify.notify_one();
@@ -1182,11 +1182,11 @@ mod tests {
             .expect("frame A must produce a TCP packet")
             .unwrap();
             if packet.len() > 9 {
-                first = packet;
+                first_len = packet.len();
                 break;
             }
         }
-        assert!(first.len() > 9);
+        assert!(first_len > 9);
 
         instance
             .set_target_paused(&TargetId::Tcp(device_id.clone()), true)
@@ -1219,7 +1219,7 @@ mod tests {
             .set_target_paused(&TargetId::Tcp(device_id.clone()), false)
             .unwrap();
 
-        let mut resumed = Vec::new();
+        let mut resumed_len = 0usize;
         for _ in 0..20 {
             producer.push_slice(&frame);
             notify.notify_one();
@@ -1231,11 +1231,11 @@ mod tests {
             .expect("frame D must resume TCP output")
             .unwrap();
             if packet.len() > 9 {
-                resumed = packet;
+                resumed_len = packet.len();
                 break;
             }
         }
-        assert!(resumed.len() > 9);
+        assert!(resumed_len > 9);
 
         instance.remove_tcp_encoder(&device_id).await;
         if let Some(stop_tx) = instance.capture_shutdown_tx.take() {

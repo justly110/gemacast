@@ -203,10 +203,13 @@ describe('StreamerList', () => {
   });
 
   it('mutes and stops the active microphone', async () => {
+    let muted = false;
     setupInvokeMock({
-      get_microphone_status: () => ACTIVE_MIC_STATUS,
+      get_microphone_status: () => ({ ...ACTIVE_MIC_STATUS, muted }),
       start_microphone_to_pc: undefined,
-      set_microphone_muted: undefined,
+      set_microphone_muted: () => {
+        muted = true;
+      },
       stop_microphone_to_pc: undefined,
     });
     useAppStore.getState().setDiscoveredStreamers([PC_STREAMER]);
