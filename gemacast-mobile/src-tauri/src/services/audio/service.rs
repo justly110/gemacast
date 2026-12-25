@@ -1591,7 +1591,7 @@ mod tests {
 
         #[tokio::test]
         async fn denied_permission_never_connects_or_starts_capture() {
-            let (session, client, _platform, service) = make_mic_service(
+            let (session, client, platform, service) = make_mic_service(
                 Some("麦克风权限被拒绝"),
                 None,
                 None,
