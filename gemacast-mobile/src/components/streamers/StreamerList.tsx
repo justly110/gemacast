@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Mic } from 'lucide-react';
 import { useAppStore } from '../../stores/app-store';
 import { ConnectionMode, Status } from '../../core/types';
@@ -46,6 +46,8 @@ export function StreamerList() {
   const [micStatus, setMicStatus] = useState<MicrophoneStatus>(INACTIVE_MIC_STATUS);
   const [micBusy, setMicBusy] = useState(false);
   const [micError, setMicError] = useState<string | null>(null);
+  const micActiveRef = useRef(false);
+  micActiveRef.current = micStatus.active;
 
   useEffect(() => {
     let cancelled = false;
@@ -68,6 +70,7 @@ export function StreamerList() {
       tauriBridge
         .getMicrophoneStatus()
         .then((current) => {
+          if (!micActiveRef.current) return;
           if (isMicrophoneStatus(current)) {
             setMicStatus(current);
           }
@@ -118,10 +121,11 @@ export function StreamerList() {
       let stopError: string | null = null;
       try {
         await tauriBridge.stopMicrophoneToPc();
-        setMicStatus(INACTIVE_MIC_STATUS);
       } catch (e) {
         stopError = errorMessage(e);
       } finally {
+        micActiveRef.current = false;
+        setMicStatus(INACTIVE_MIC_STATUS);
         setMicBusy(false);
       }
       setMicError(stopError);
@@ -166,6 +170,7 @@ export function StreamerList() {
       setMicStatus(INACTIVE_MIC_STATUS);
       setMicError(errorMessage(e));
     } finally {
+      micActiveRef.current = false;
       setMicBusy(false);
     }
   };
@@ -187,13 +192,12 @@ export function StreamerList() {
     setMicBusy(true);
     try {
       await tauriBridge.stopMicrophoneToPc();
-      setMicStatus(INACTIVE_MIC_STATUS);
-      setMicError(null);
-    } catch (e) {
-      setMicError(errorMessage(e));
     } finally {
+      micActiveRef.current = false;
+      setMicStatus(INACTIVE_MIC_STATUS);
       setMicBusy(false);
     }
+    setMicError(null);
   };
 
   const handlePlayPause = async () => {

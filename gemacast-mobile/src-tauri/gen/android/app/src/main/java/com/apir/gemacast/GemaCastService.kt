@@ -481,11 +481,14 @@ class GemaCastService : Service() {
                     }
                 }
                 if (wasMicrophone && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    startForeground(
-                        NOTIFICATION_ID,
-                        buildNotificationForPlaybackState(true),
-                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
-                    )
+                    val playbackNotification = buildNotificationForPlaybackState(true)
+                    if (playbackNotification != null) {
+                        startForeground(
+                            NOTIFICATION_ID,
+                            playbackNotification,
+                            ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                        )
+                    }
                 }
                 updatePlaybackState(true)
             }
