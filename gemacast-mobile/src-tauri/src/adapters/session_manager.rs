@@ -448,7 +448,7 @@ mod tests {
 
     struct FakeFactory {
         state: Arc<FakeBackendState>,
-        starts: Mutex<usize>,
+        starts: Arc<Mutex<usize>>,
     }
 
     impl MicrophoneCaptureFactory for FakeFactory {

@@ -1591,7 +1591,7 @@ mod tests {
 
         #[tokio::test]
         async fn denied_permission_never_connects_or_starts_capture() {
-            let (session, client, platform, service) = make_mic_service(
+            let (session, client, _platform, service) = make_mic_service(
                 Some("麦克风权限被拒绝"),
                 None,
                 None,
@@ -1628,7 +1628,7 @@ mod tests {
 
         #[tokio::test]
         async fn successful_start_uses_phone_to_pc_direction_and_starts_fgs_before_capture() {
-            let (session, client, platform, service) = make_mic_service(None, None, None, true);
+            let (session, client, _platform, service) = make_mic_service(None, None, None, true);
 
             service.start_microphone_to_pc(mic_params()).await.unwrap();
 
@@ -1729,7 +1729,7 @@ mod tests {
 
         #[tokio::test]
         async fn mute_and_stop_release_microphone_and_followup_paths_work() {
-            let (session, client, platform, service) = make_mic_service(None, None, None, true);
+            let (session, client, _platform, service) = make_mic_service(None, None, None, true);
 
             service.start_microphone_to_pc(mic_params()).await.unwrap();
             service.set_microphone_muted(true).await.unwrap();
@@ -1762,7 +1762,7 @@ mod tests {
 
         #[tokio::test]
         async fn starting_playback_stops_an_active_microphone_session() {
-            let (session, client, platform, service) = make_mic_service(None, None, None, true);
+            let (session, client, _platform, service) = make_mic_service(None, None, None, true);
 
             service.start_microphone_to_pc(mic_params()).await.unwrap();
             service
