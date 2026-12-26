@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
 use tokio::sync::mpsc;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{CreateSolidBrush, DeleteObject, FillRect, HBRUSH};
+use windows_sys::Win32::Graphics::Gdi::{CreateSolidBrush, DeleteObject, FillRect, HBRUSH, HDC};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::{
     BST_CHECKED, BST_UNCHECKED, ICC_TAB_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx,
@@ -23,7 +23,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     BN_CLICKED, BS_AUTOCHECKBOX, BS_PUSHBUTTON, CW_USEDEFAULT, CreateWindowExW,
     DefWindowProcW, DestroyWindow, ES_AUTOHSCROLL, ES_MULTILINE, ES_READONLY, ES_WANTRETURN,
     GetClientRect, IDC_ARROW, LoadCursorW,
-    RegisterClassW, SendMessageW, SetForegroundWindow, ShowWindow, SW_HIDE, SW_SHOW,
+    RegisterClassW, SendMessageW, SetForegroundWindow, SetWindowPos, ShowWindow, HWND_BOTTOM,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOW,
     WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY, WM_ERASEBKGND, WM_GETTEXT,
     WM_GETTEXTLENGTH, WM_NOTIFY, WM_SETTEXT, WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS,
     WS_OVERLAPPEDWINDOW, WS_VISIBLE, WS_VSCROLL,
@@ -290,6 +291,17 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
                 add_control(hwnd, WC_BUTTONW, "打开配置目录", btn_style, 168, 220, 150, 32, IDC_OPEN_CONFIG_DIR);
 
                 add_control(hwnd, WC_BUTTONW, "关闭", btn_style, 680, 472, 90, 30, IDC_CLOSE);
+                // SysTabControl32 会置于兄弟控件 Z 序顶端，其背景会遮住所有页面控件；
+                // 显式置底，使各页内容正常显示。
+                SetWindowPos(
+                    tab,
+                    HWND_BOTTOM,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                );
                 show_tab(0);
             }
             0
@@ -300,7 +312,7 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
                 if !brush.is_null() {
                     let mut rect = std::mem::zeroed();
                     GetClientRect(hwnd, &mut rect);
-                    FillRect(wparam as HWND, &rect, brush);
+                    FillRect(wparam as HDC, &rect, brush);
                 }
             }
             1
