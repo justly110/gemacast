@@ -172,6 +172,7 @@ pub mod mocks {
         },
         PausePlayback,
         ResumePlayback,
+        RefreshPlayback,
         UpdateJitterConfig,
         SessionInfo,
         UpdateBitrate {
@@ -193,6 +194,7 @@ pub mod mocks {
     pub struct MockSessionManager {
         pub calls: Mutex<Vec<SessionCall>>,
         start_result: Mutex<Result<(), String>>,
+        refresh_result: Mutex<Result<(), String>>,
         session_info_value: Mutex<Option<SessionInfo>>,
         mic_session: Mutex<Option<MicrophoneSessionParams>>,
         mic_muted: Mutex<bool>,
@@ -204,6 +206,7 @@ pub mod mocks {
             Self {
                 calls: Mutex::new(Vec::new()),
                 start_result: Mutex::new(Ok(())),
+                refresh_result: Mutex::new(Ok(())),
                 session_info_value: Mutex::new(None),
                 mic_session: Mutex::new(None),
                 mic_muted: Mutex::new(false),
@@ -219,6 +222,11 @@ pub mod mocks {
         #[allow(dead_code)]
         pub fn with_start_error(self, error: String) -> Self {
             *self.start_result.lock().unwrap() = Err(error);
+            self
+        }
+
+        pub fn with_refresh_error(self, error: &str) -> Self {
+            *self.refresh_result.lock().unwrap() = Err(error.to_string());
             self
         }
 
@@ -271,6 +279,11 @@ pub mod mocks {
         async fn resume_playback(&self) -> Result<(), String> {
             self.calls.lock().unwrap().push(SessionCall::ResumePlayback);
             Ok(())
+        }
+
+        async fn refresh_playback(&self) -> Result<(), String> {
+            self.calls.lock().unwrap().push(SessionCall::RefreshPlayback);
+            self.refresh_result.lock().unwrap().clone()
         }
 
         async fn update_jitter_config(&self, _config: JitterConfig) {

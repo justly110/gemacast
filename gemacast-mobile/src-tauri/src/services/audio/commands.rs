@@ -332,6 +332,11 @@ pub fn check_exclusive_support() -> bool {
 }
 
 #[tauri::command]
+pub async fn recover_after_foreground(state: State<'_, AppState>) -> Result<(), String> {
+    state.audio.recover_after_foreground().await
+}
+
+#[tauri::command]
 pub async fn restart_session(
     exclusive_mode: bool,
     state: State<'_, AppState>,

@@ -254,6 +254,17 @@ impl SessionManager for TokioSessionManager {
         control.resume().await.map_err(|error| error.to_string())
     }
 
+    async fn refresh_playback(&self) -> Result<(), String> {
+        let control = self
+            .session
+            .lock()
+            .await
+            .as_ref()
+            .map(|session| session.playback_control.clone())
+            .ok_or("No active session")?;
+        control.refresh().await.map_err(|error| error.to_string())
+    }
+
     async fn update_jitter_config(&self, config: JitterConfig) {
         if let Some(session) = self.session.lock().await.as_ref()
             && let Ok(mut guard) = session.jitter_config.write()

@@ -128,6 +128,7 @@ export const tauriBridge = {
   setMatchPcVolume: (args: { enabled: boolean }) => invoke('set_match_pc_volume', args),
 
   restartSession: (args: { exclusiveMode: boolean }) => invoke('restart_session', args),
+  recoverAfterForeground: () => invoke('recover_after_foreground'),
 
   getNetworkLinkPair: () => invoke<NetworkLinkPairInfo | null>('get_network_link_pair'),
 

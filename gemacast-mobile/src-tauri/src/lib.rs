@@ -56,6 +56,7 @@ pub fn run() {
                 platform: platform.clone(),
                 is_streaming: is_streaming.clone(),
                 is_microphone_active: Arc::new(AtomicBool::new(false)),
+                last_microphone_params: std::sync::Mutex::new(None),
                 playback_state: std::sync::Mutex::new(
                     traits::PlaybackState::Stopped,
                 ),
@@ -121,6 +122,7 @@ pub fn run() {
             services::audio::commands::set_microphone_muted,
             services::audio::commands::get_microphone_status,
             services::audio::commands::restart_session,
+            services::audio::commands::recover_after_foreground,
             services::audio::commands::check_exclusive_support,
         ])
         .build(tauri::generate_context!())

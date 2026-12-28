@@ -15,6 +15,28 @@ pub enum GemaCastError {
     Control(#[from] ControlError),
 }
 
+impl GemaCastError {
+    /// True when the error means the underlying Oboe stream is already gone
+    /// (for example MIUI closed it while the app was backgrounded). Callers
+    /// can rebuild the stream instead of treating this as a fatal playback
+    /// failure.
+    #[cfg(target_os = "android")]
+    pub fn is_closed_audio_stream(&self) -> bool {
+        match self {
+            Self::Audio(AudioError::OboeStreamStartFailed { message, .. })
+            | Self::Audio(AudioError::OboeStreamControlFailed { message, .. }) => {
+                message == "Closed" || message == "Disconnected"
+            }
+            _ => false,
+        }
+    }
+
+    #[cfg(not(target_os = "android"))]
+    pub fn is_closed_audio_stream(&self) -> bool {
+        false
+    }
+}
+
 #[derive(ThisError, Debug)]
 pub enum ProtocolError {
     #[error("packet too short: expected at least {min} bytes, got {got}")]

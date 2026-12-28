@@ -39,8 +39,24 @@ function AppInner() {
       }
     };
 
+    let hiddenAt: number | null = null;
     const handleVisibility = () => {
-      if (document.visibilityState === 'visible') reconnectOnAppOpen().catch(swallow);
+      if (document.visibilityState === 'hidden') {
+        hiddenAt = Date.now();
+        return;
+      }
+      if (document.visibilityState !== 'visible') return;
+      const backgroundedFor = hiddenAt === null ? 0 : Date.now() - hiddenAt;
+      hiddenAt = null;
+      reconnectOnAppOpen().catch(swallow);
+      // MIUI/HyperOS can close the AAudio output stream and mute the active
+      // AudioRecord while backgrounded or locked. Give the system a moment
+      // before treating this as a real background excursion, then rebuild.
+      if (backgroundedFor >= 1000) {
+        tauriBridge.recoverAfterForeground().catch((error) => {
+          console.warn('Foreground audio recovery failed:', error);
+        });
+      }
     };
 
     window.addEventListener('popstate', handlePopState);

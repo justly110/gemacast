@@ -766,8 +766,11 @@ class MainActivity : TauriActivity() {
     }
 
     override fun onResume() {
-        super.onResume()
+        // Set this before super.onResume(): resuming the WebView may dispatch
+        // visibilitychange immediately, and foreground audio recovery relies on
+        // the Android 14+ foreground check seeing the activity as resumed.
         isActivityForeground = true
+        super.onResume()
         acquireMulticastLock()
     }
 

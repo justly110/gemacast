@@ -10,7 +10,7 @@ use crate::{
 use cpal::StreamError;
 use ringbuf::{HeapProd, HeapRb, traits::*};
 use std::sync::{
-    Arc,
+    Arc, Mutex,
     atomic::{AtomicBool, AtomicU16, AtomicU32, Ordering},
 };
 use tokio::sync::{mpsc, oneshot};
@@ -33,6 +33,11 @@ enum PlaybackCommand {
         response: oneshot::Sender<Result<(), String>>,
     },
     SetSourceIdle(bool),
+    /// Reconcile the output stream with the current system state. Used after
+    /// the app returns to the foreground so an OEM-closed stream is rebuilt.
+    Refresh {
+        response: oneshot::Sender<Result<(), String>>,
+    },
     Shutdown,
 }
 
@@ -79,6 +84,25 @@ impl PlaybackControl {
 
     pub async fn resume(&self) -> Result<(), GemaCastError> {
         self.set_user_playing(true).await
+    }
+
+    pub async fn refresh(&self) -> Result<(), GemaCastError> {
+        let (response_tx, response_rx) = oneshot::channel();
+        if self
+            .command_tx
+            .send(PlaybackCommand::Refresh {
+                response: response_tx,
+            })
+            .is_err()
+        {
+            return Err(AudioError::PlaybackControlUnavailable.into());
+        }
+
+        match response_rx.await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(message)) => Err(AudioError::PlaybackControlFailed(message).into()),
+            Err(_) => Err(AudioError::PlaybackControlUnavailable.into()),
+        }
     }
 
     fn user_wants_playing(&self) -> bool {
@@ -142,8 +166,99 @@ pub struct AudioSessionCredentials {
     pub session_generation: Option<crate::control::SessionGeneration>,
 }
 
+type SharedPacketProducer = Arc<Mutex<Option<HeapProd<RawPacket>>>>;
+
+/// Everything needed to (re)open the playback stream. The receive thread keeps
+/// reading from the current ring buffer; rebuilding swaps in a fresh buffer
+/// pair so the new audio callback has a consumer of its own.
+struct PlaybackStreamFactory {
+    config_ref: Arc<std::sync::RwLock<JitterConfig>>,
+    is_tcp_mode: Arc<AtomicBool>,
+    network_link: NetworkLink,
+    render_enabled: Arc<AtomicBool>,
+    reset_requested: Arc<AtomicBool>,
+    volume: Arc<AtomicU32>,
+    latency_metric: Arc<AtomicU32>,
+    jitter_metric: Arc<AtomicU32>,
+    #[cfg(target_os = "android")]
+    exclusive_mode: bool,
+    #[cfg(not(target_os = "android"))]
+    stream_error_tx: mpsc::Sender<StreamError>,
+}
+
+impl PlaybackStreamFactory {
+    fn build_stream(
+        &self,
+        producer_slot: &SharedPacketProducer,
+    ) -> Result<(PlaybackStream, bool), GemaCastError> {
+        let packet_rb = HeapRb::<RawPacket>::new(PACKET_CHANNEL_CAPACITY);
+        let (packet_producer, packet_consumer) = packet_rb.split();
+
+        #[cfg(not(target_os = "android"))]
+        let result = {
+            let stream = build_playback_stream(
+                packet_consumer,
+                self.config_ref.clone(),
+                self.is_tcp_mode.clone(),
+                self.network_link,
+                self.render_enabled.clone(),
+                self.reset_requested.clone(),
+                self.volume.clone(),
+                self.latency_metric.clone(),
+                self.jitter_metric.clone(),
+                self.stream_error_tx.clone(),
+            )?;
+            (stream, false, packet_producer)
+        };
+
+        #[cfg(target_os = "android")]
+        let result = {
+            // Try Oboe first; if it fails, the consumer is consumed by the
+            // failed callback so we must create a fresh ring buffer for cpal.
+            match build_playback_stream(
+                packet_consumer,
+                self.config_ref.clone(),
+                self.is_tcp_mode.clone(),
+                self.network_link,
+                self.render_enabled.clone(),
+                self.reset_requested.clone(),
+                self.volume.clone(),
+                self.latency_metric.clone(),
+                self.jitter_metric.clone(),
+                self.exclusive_mode,
+            ) {
+                Ok((stream, granted)) => (stream, granted, packet_producer),
+                Err(oboe_err) => {
+                    tracing::warn!("Oboe failed ({}), retrying with cpal fallback", oboe_err);
+                    let fallback_rb = HeapRb::<RawPacket>::new(PACKET_CHANNEL_CAPACITY);
+                    let (fb_producer, fb_consumer) = fallback_rb.split();
+                    let stream = build_cpal_fallback_stream(
+                        fb_consumer,
+                        self.config_ref.clone(),
+                        self.is_tcp_mode.clone(),
+                        self.network_link,
+                        self.render_enabled.clone(),
+                        self.reset_requested.clone(),
+                        self.volume.clone(),
+                        self.latency_metric.clone(),
+                        self.jitter_metric.clone(),
+                    )?;
+                    (stream, false, fb_producer)
+                }
+            }
+        };
+
+        let (stream, granted, producer) = result;
+        let mut slot = producer_slot
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *slot = Some(producer);
+        Ok((stream, granted))
+    }
+}
+
 pub struct AudioStreamPlayer {
-    packet_producer: HeapProd<RawPacket>,
+    packet_producer: SharedPacketProducer,
     playback_stream: PlaybackStream,
     stream_error_rx: mpsc::Receiver<StreamError>,
     playback_shutdown_rx: oneshot::Receiver<()>,
@@ -154,6 +269,7 @@ pub struct AudioStreamPlayer {
     render_enabled: Arc<AtomicBool>,
     reset_requested: Arc<AtomicBool>,
     pub exclusive_granted: bool,
+    stream_factory: PlaybackStreamFactory,
 }
 
 impl AudioStreamPlayer {
@@ -162,12 +278,10 @@ impl AudioStreamPlayer {
         is_tcp_mode: Arc<AtomicBool>,
         network_link: NetworkLink,
         volume: Arc<AtomicU32>,
-        _exclusive_mode: bool,
+        exclusive_mode: bool,
         playback_shutdown_rx: oneshot::Receiver<()>,
     ) -> Result<Self, GemaCastError> {
         let (_stream_error_tx, stream_error_rx) = mpsc::channel::<StreamError>(1);
-        let packet_rb = HeapRb::<RawPacket>::new(PACKET_CHANNEL_CAPACITY);
-        let (packet_producer, packet_consumer) = packet_rb.split();
         let latency_metric = Arc::new(AtomicU32::new(0));
         let jitter_metric = Arc::new(AtomicU32::new(0));
         let render_enabled = Arc::new(AtomicBool::new(true));
@@ -180,58 +294,26 @@ impl AudioStreamPlayer {
         };
 
         #[cfg(not(target_os = "android"))]
-        let playback_stream = build_playback_stream(
-            packet_consumer,
+        let _ = exclusive_mode;
+
+        let stream_factory = PlaybackStreamFactory {
             config_ref,
             is_tcp_mode,
             network_link,
-            render_enabled.clone(),
-            reset_requested.clone(),
+            render_enabled: render_enabled.clone(),
+            reset_requested: reset_requested.clone(),
             volume,
-            latency_metric.clone(),
-            jitter_metric.clone(),
-            _stream_error_tx,
-        )?;
-
-        #[cfg(not(target_os = "android"))]
-        let exclusive_granted = false;
-
-        #[cfg(target_os = "android")]
-        let (packet_producer, playback_stream, exclusive_granted) = {
-            // Try Oboe first; if it fails, the consumer is consumed by the
-            // failed callback so we must create a fresh ring buffer for cpal.
-            match build_playback_stream(
-                packet_consumer,
-                config_ref.clone(),
-                is_tcp_mode.clone(),
-                network_link,
-                render_enabled.clone(),
-                reset_requested.clone(),
-                volume.clone(),
-                latency_metric.clone(),
-                jitter_metric.clone(),
-                _exclusive_mode,
-            ) {
-                Ok((stream, granted)) => (packet_producer, stream, granted),
-                Err(oboe_err) => {
-                    tracing::warn!("Oboe failed ({}), retrying with cpal fallback", oboe_err);
-                    let fallback_rb = HeapRb::<RawPacket>::new(PACKET_CHANNEL_CAPACITY);
-                    let (fb_producer, fb_consumer) = fallback_rb.split();
-                    let stream = build_cpal_fallback_stream(
-                        fb_consumer,
-                        config_ref,
-                        is_tcp_mode,
-                        network_link,
-                        render_enabled.clone(),
-                        reset_requested.clone(),
-                        volume,
-                        latency_metric.clone(),
-                        jitter_metric.clone(),
-                    )?;
-                    (fb_producer, stream, false)
-                }
-            }
+            latency_metric: latency_metric.clone(),
+            jitter_metric: jitter_metric.clone(),
+            #[cfg(target_os = "android")]
+            exclusive_mode,
+            #[cfg(not(target_os = "android"))]
+            stream_error_tx: _stream_error_tx,
         };
+
+        let packet_producer: SharedPacketProducer = Arc::new(Mutex::new(None));
+        let (playback_stream, exclusive_granted) =
+            stream_factory.build_stream(&packet_producer)?;
 
         Ok(Self {
             packet_producer,
@@ -245,6 +327,7 @@ impl AudioStreamPlayer {
             render_enabled,
             reset_requested,
             exclusive_granted,
+            stream_factory,
         })
     }
 
@@ -284,6 +367,8 @@ impl AudioStreamPlayer {
         let (playback_control_error_tx, mut playback_control_error_rx) = mpsc::channel(1);
         let playback_control_thread = spawn_playback_control_thread(
             self.playback_stream,
+            self.stream_factory,
+            self.packet_producer.clone(),
             self.playback_command_rx,
             self.render_enabled,
             self.reset_requested,
@@ -370,7 +455,9 @@ impl AudioStreamPlayer {
 }
 
 fn spawn_playback_control_thread(
-    mut stream: PlaybackStream,
+    stream: PlaybackStream,
+    stream_factory: PlaybackStreamFactory,
+    packet_producer: SharedPacketProducer,
     mut command_rx: mpsc::UnboundedReceiver<PlaybackCommand>,
     render_enabled: Arc<AtomicBool>,
     reset_requested: Arc<AtomicBool>,
@@ -380,6 +467,7 @@ fn spawn_playback_control_thread(
         let mut user_wants_playing = true;
         let mut source_idle = false;
         let mut stream_running = true;
+        let mut stream = Some(stream);
 
         while let Some(command) = command_rx.blocking_recv() {
             let response = match command {
@@ -391,27 +479,20 @@ fn spawn_playback_control_thread(
                     source_idle = idle;
                     None
                 }
+                PlaybackCommand::Refresh { response } => Some(response),
                 PlaybackCommand::Shutdown => break,
             };
 
             let should_run = user_wants_playing && !source_idle;
-            let transition = if should_run && !stream_running {
-                reset_requested.store(true, Ordering::Release);
-                render_enabled.store(true, Ordering::Release);
-                tracing::info!("[Playback] Starting output stream");
-                start_playback_stream(&mut stream).inspect(|_| stream_running = true)
-            } else if !should_run && stream_running {
-                render_enabled.store(false, Ordering::Release);
-                reset_requested.store(true, Ordering::Release);
-                tracing::info!(
-                    source_idle,
-                    user_wants_playing,
-                    "[Playback] Pausing and flushing output stream"
-                );
-                pause_playback_stream(&mut stream).inspect(|_| stream_running = false)
-            } else {
-                Ok(())
-            };
+            let transition = reconcile_playback_stream(
+                &mut stream,
+                &mut stream_running,
+                &stream_factory,
+                &packet_producer,
+                &render_enabled,
+                &reset_requested,
+                should_run,
+            );
 
             match transition {
                 Ok(()) => {
@@ -435,13 +516,103 @@ fn spawn_playback_control_thread(
     })
 }
 
+#[cfg(target_os = "android")]
+fn playback_stream_is_dead(stream: &PlaybackStream) -> bool {
+    use oboe::{AudioStreamSafe, StreamState};
+
+    match stream {
+        PlaybackStream::Oboe(stream) => matches!(
+            stream.get_state(),
+            StreamState::Closed | StreamState::Closing | StreamState::Disconnected
+        ),
+        PlaybackStream::OboeI16(stream) => matches!(
+            stream.get_state(),
+            StreamState::Closed | StreamState::Closing | StreamState::Disconnected
+        ),
+        PlaybackStream::Cpal(_) => false,
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+fn playback_stream_is_dead(_stream: &PlaybackStream) -> bool {
+    false
+}
+
+#[allow(clippy::too_many_arguments)]
+fn reconcile_playback_stream(
+    stream: &mut Option<PlaybackStream>,
+    stream_running: &mut bool,
+    stream_factory: &PlaybackStreamFactory,
+    packet_producer: &SharedPacketProducer,
+    render_enabled: &AtomicBool,
+    reset_requested: &AtomicBool,
+    should_run: bool,
+) -> Result<(), GemaCastError> {
+    if stream.as_ref().is_some_and(playback_stream_is_dead) {
+        tracing::warn!("[Playback] Output stream was closed by the system; rebuilding on demand");
+        *stream = None;
+        *stream_running = false;
+    }
+
+    if should_run {
+        if !*stream_running {
+            if stream.is_none() {
+                let (built, _granted) = stream_factory.build_stream(packet_producer)?;
+                *stream = Some(built);
+            }
+            reset_requested.store(true, Ordering::Release);
+            render_enabled.store(true, Ordering::Release);
+            let start_result = match stream.as_mut() {
+                Some(stream) => start_playback_stream(stream),
+                None => return Err(AudioError::PlaybackControlUnavailable.into()),
+            };
+            match start_result {
+                Ok(()) => *stream_running = true,
+                Err(error) if error.is_closed_audio_stream() => {
+                    tracing::warn!(
+                        "[Playback] Output stream closed while starting ({error}); rebuilding once"
+                    );
+                    *stream = None;
+                    *stream_running = false;
+                    let (built, _granted) = stream_factory.build_stream(packet_producer)?;
+                    reset_requested.store(true, Ordering::Release);
+                    render_enabled.store(true, Ordering::Release);
+                    start_playback_stream(stream.insert(built))?;
+                    *stream_running = true;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    } else if *stream_running {
+        render_enabled.store(false, Ordering::Release);
+        reset_requested.store(true, Ordering::Release);
+        let pause_result = match stream.as_mut() {
+            Some(stream) => pause_playback_stream(stream),
+            None => Ok(()),
+        };
+        match pause_result {
+            Ok(()) => *stream_running = false,
+            Err(error) if error.is_closed_audio_stream() => {
+                tracing::warn!(
+                    "[Playback] Output stream already closed while pausing ({error}); dropping it"
+                );
+                *stream = None;
+                *stream_running = false;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+
+    Ok(())
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "internal thread-spawn helper; struct wrapping adds no clarity"
 )]
 fn spawn_packet_receive_thread<T: crate::ports::transport::AudioPacketTransport + 'static>(
     mut transport: T,
-    mut packet_producer: HeapProd<RawPacket>,
+    packet_producer: SharedPacketProducer,
     latency_metric: Arc<AtomicU32>,
     jitter_metric: Arc<AtomicU32>,
     mut streamer_ip_tx: Option<oneshot::Sender<String>>,
@@ -547,11 +718,21 @@ fn spawn_packet_receive_thread<T: crate::ports::transport::AudioPacketTransport 
             let should_enqueue =
                 playback_control.user_wants_playing() && !(source_is_suspended && is_silence);
 
-            if should_enqueue && packet_producer.try_push(packet).is_err() {
-                tracing::warn!(
-                    "[WARN] SPSC ring buffer full, dropped seq {}. Audio callback may be stalled.",
-                    seq_num
-                );
+            if should_enqueue {
+                let pushed = {
+                    let mut guard = packet_producer
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    guard
+                        .as_mut()
+                        .is_some_and(|producer| producer.try_push(packet).is_ok())
+                };
+                if !pushed {
+                    tracing::warn!(
+                        "[WARN] SPSC ring buffer full or rebuilding, dropped seq {}.",
+                        seq_num
+                    );
+                }
             }
 
             if let Some(idle) = source_idle_edge {
@@ -588,6 +769,10 @@ mod tests {
             command_tx,
             user_wants_playing: Arc::new(AtomicBool::new(true)),
         }
+    }
+
+    fn shared_producer(producer: HeapProd<RawPacket>) -> SharedPacketProducer {
+        Arc::new(Mutex::new(Some(producer)))
     }
 
     struct MockTransport {
@@ -640,7 +825,7 @@ mod tests {
 
         let handle = spawn_packet_receive_thread(
             transport,
-            producer,
+            shared_producer(producer),
             latency_metric,
             Arc::new(AtomicU32::new(0)),
             None,
@@ -685,7 +870,7 @@ mod tests {
                 packet_to_send: Some(packet),
                 streamer_addr: "10.0.0.2:23558".parse().unwrap(),
             },
-            producer,
+            shared_producer(producer),
             Arc::new(AtomicU32::new(0)),
             Arc::new(AtomicU32::new(0)),
             None,
@@ -721,7 +906,7 @@ mod tests {
                 packet_to_send: Some(ping),
                 streamer_addr: "10.0.0.1:50000".parse().unwrap(),
             },
-            producer,
+            shared_producer(producer),
             Arc::new(AtomicU32::new(0)),
             Arc::new(AtomicU32::new(0)),
             None,

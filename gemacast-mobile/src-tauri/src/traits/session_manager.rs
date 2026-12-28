@@ -48,6 +48,12 @@ pub trait SessionManager: Send + Sync {
     /// Restarts Oboe and resumes playback from a freshly reset jitter buffer.
     async fn resume_playback(&self) -> Result<(), String>;
 
+    /// Reconcile the output stream with the system state.
+    ///
+    /// Rebuilds an Oboe stream the OS closed while the app was backgrounded
+    /// and starts/stops it to match the current user and source-idle state.
+    async fn refresh_playback(&self) -> Result<(), String>;
+
     /// Update the jitter configuration on the active session.
     async fn update_jitter_config(&self, config: JitterConfig);
 

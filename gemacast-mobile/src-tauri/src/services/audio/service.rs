@@ -9,8 +9,8 @@ use gemacast_core::domain::types::{AudioSource, ConnectionMode, DeviceId, Jitter
 use crate::services::audio::volume::VolumeMix;
 use crate::traits::{
     ConnectParams, FrontendNotifier, MicrophoneConnectParams, MicrophoneSessionParams,
-    MicrophoneSessionStatus, PlatformService, PlaybackState, ResumeParams, SessionManager,
-    SessionParams, StreamerControlClientFactory,
+    MicrophoneSessionStatus, PlatformService, PlaybackState, ResumeParams, SessionInfo,
+    SessionManager, SessionParams, StreamerControlClientFactory,
 };
 
 async fn push_pc_level(
@@ -46,6 +46,9 @@ pub struct AudioService {
     pub platform: Arc<dyn PlatformService>,
     pub is_streaming: Arc<AtomicBool>,
     pub is_microphone_active: Arc<AtomicBool>,
+    /// Last successfully started microphone request, kept so foreground
+    /// recovery can rebuild the capture session without asking the user.
+    pub last_microphone_params: std::sync::Mutex<Option<MicrophoneConnectParams>>,
     pub playback_state: std::sync::Mutex<PlaybackState>,
     pub auto_paused_playback: std::sync::Mutex<Option<AutoPausedPlayback>>,
     pub cached_link_pair: std::sync::Mutex<Option<LinkPair>>,
@@ -372,6 +375,7 @@ impl AudioService {
         &self,
         params: MicrophoneConnectParams,
     ) -> Result<(), String> {
+        let stored_params = params.clone();
         let ip_addr: IpAddr = params
             .ip
             .parse()
@@ -415,7 +419,12 @@ impl AudioService {
         }
 
         match self.start_microphone_session_inner(params, ip_addr).await {
-            Ok(()) => Ok(()),
+            Ok(()) => {
+                if let Ok(mut guard) = self.last_microphone_params.lock() {
+                    *guard = Some(stored_params);
+                }
+                Ok(())
+            }
             Err(error) => {
                 let restore_error = self.restore_auto_paused_playback().await.err();
                 Err(match restore_error {
@@ -500,6 +509,9 @@ impl AudioService {
             tracing::warn!("[AudioService] Failed to stop microphone service: {error}");
         }
         self.is_microphone_active.store(false, Ordering::Relaxed);
+        if let Ok(mut guard) = self.last_microphone_params.lock() {
+            *guard = None;
+        }
         if !self.is_streaming.load(Ordering::Relaxed) {
             self.platform.set_streaming_flag(false);
         }
@@ -580,13 +592,11 @@ impl AudioService {
         }
     }
 
-    pub async fn restart_session(&self, exclusive_mode: bool) -> Result<(), String> {
-        let info = self
-            .session
-            .session_info()
-            .await
-            .ok_or("No active session to restart")?;
-
+    async fn start_session_from_info(
+        &self,
+        info: SessionInfo,
+        exclusive_mode: bool,
+    ) -> Result<(), String> {
         let jitter_config = if info.jitter_config.is_auto_sentinel() {
             if let Some(pair) = *self.cached_link_pair.lock().unwrap() {
                 JitterConfig::for_link_pair(pair)
@@ -598,12 +608,6 @@ impl AudioService {
         };
 
         let is_tcp = info.mode == ConnectionMode::Adb;
-
-        tracing::info!(
-            "[AudioService] Restart session: exclusive_mode={} (was {})",
-            exclusive_mode,
-            info.exclusive_mode,
-        );
 
         self.session
             .start_session(SessionParams {
@@ -618,13 +622,112 @@ impl AudioService {
                 session_token: info.session_token,
                 session_generation: info.session_generation,
             })
-            .await?;
+            .await
+    }
+
+    pub async fn restart_session(&self, exclusive_mode: bool) -> Result<(), String> {
+        let info = self
+            .session
+            .session_info()
+            .await
+            .ok_or("No active session to restart")?;
+
+        tracing::info!(
+            "[AudioService] Restart session: exclusive_mode={} (was {})",
+            exclusive_mode,
+            info.exclusive_mode,
+        );
+
+        self.start_session_from_info(info, exclusive_mode).await?;
 
         self.set_playback_state(PlaybackState::Playing);
         self.platform
             .sync_service(PlaybackState::Playing, exclusive_mode);
 
         Ok(())
+    }
+
+    async fn restart_playback_session_preserving_state(&self) -> Result<(), String> {
+        let info = self
+            .session
+            .session_info()
+            .await
+            .ok_or("No active session to restart")?;
+        let exclusive_mode = info.exclusive_mode;
+        let state = self.playback_state();
+
+        tracing::info!(
+            "[AudioService] Rebuild playback session: exclusive_mode={}, state={:?}",
+            exclusive_mode,
+            state,
+        );
+
+        self.start_session_from_info(info, exclusive_mode).await?;
+        if state == PlaybackState::Paused {
+            self.session.pause_playback().await?;
+        }
+        self.platform.sync_service(state, exclusive_mode);
+
+        Ok(())
+    }
+
+    /// Recover audio directions after returning to the foreground.
+    ///
+    /// MIUI/HyperOS can close an AAudio output stream and mute an existing
+    /// AudioRecord while the app is backgrounded or the screen is locked.
+    /// Reconcile playback (rebuilding the stream if needed) and rebuild an
+    /// active microphone session so both directions resume without a manual
+    /// reconnect.
+    pub async fn recover_after_foreground(&self) -> Result<(), String> {
+        let mut errors: Vec<String> = Vec::new();
+
+        if self.session.session_info().await.is_some() {
+            match self.session.refresh_playback().await {
+                Ok(()) => {}
+                Err(error) => {
+                    tracing::warn!(
+                        "[AudioService] Foreground playback refresh failed: {error}; rebuilding session"
+                    );
+                    if let Err(restart_error) =
+                        self.restart_playback_session_preserving_state().await
+                    {
+                        tracing::warn!(
+                            "[AudioService] Foreground playback rebuild failed: {restart_error}"
+                        );
+                        errors.push(restart_error);
+                    }
+                }
+            }
+        }
+
+        if self.is_microphone_active.load(Ordering::Relaxed) {
+            let params = self
+                .last_microphone_params
+                .lock()
+                .ok()
+                .and_then(|guard| guard.clone());
+            match params {
+                Some(params) => {
+                    if let Err(error) = self.start_microphone_to_pc(params).await {
+                        tracing::warn!(
+                            "[AudioService] Foreground microphone restart failed: {error}"
+                        );
+                        errors.push(error);
+                    }
+                }
+                None => {
+                    tracing::warn!(
+                        "[AudioService] Microphone is active but no restart parameters are stored"
+                    );
+                }
+            }
+        }
+
+        if errors.is_empty() {
+            Ok(())
+        } else {
+            Err(errors.join("；"))
+        }
     }
 
     pub async fn update_jitter_config(&self, config: JitterConfig) -> Result<(), String> {
@@ -860,6 +963,7 @@ mod tests {
             platform,
             is_streaming: Arc::new(AtomicBool::new(false)),
             is_microphone_active: Arc::new(AtomicBool::new(false)),
+            last_microphone_params: std::sync::Mutex::new(None),
             playback_state: std::sync::Mutex::new(PlaybackState::Stopped),
             auto_paused_playback: std::sync::Mutex::new(None),
             cached_link_pair: std::sync::Mutex::new(None),
@@ -2224,6 +2328,72 @@ mod tests {
                 "restarting mic must not flash playback back on, got {calls:?}"
             );
             assert!(service.is_microphone_active.load(Ordering::Relaxed));
+        }
+
+        #[tokio::test]
+        async fn foreground_recovery_refreshes_playback_and_rebuilds_microphone() {
+            let client = Arc::new(
+                MockStreamerControlClient::new().with_session_credentials("mic-token", 42),
+            );
+            let (session, _platform, service) = make_playing_mic_service(client.clone());
+            connect_playback(&service).await;
+            service.start_microphone_to_pc(mic_params()).await.unwrap();
+            session.take_calls();
+            client.take_calls();
+
+            service.recover_after_foreground().await.unwrap();
+
+            let session_calls = session.take_calls();
+            assert!(session_calls
+                .iter()
+                .any(|call| matches!(call, SessionCall::RefreshPlayback)));
+            assert!(session_calls
+                .iter()
+                .any(|call| matches!(call, SessionCall::StartMicrophoneSession)));
+
+            let client_calls = client.take_calls();
+            assert!(client_calls.iter().any(|call| matches!(
+                call,
+                ControlClientCall::SetPlaybackPaused { paused: true, .. }
+            )));
+            assert!(client_calls.iter().any(|call| matches!(
+                call,
+                ControlClientCall::Connect {
+                    direction: StreamDirection::PhoneToPc,
+                    ..
+                }
+            )));
+            assert!(!client_calls.iter().any(|call| matches!(
+                call,
+                ControlClientCall::SetPlaybackPaused { paused: false, .. }
+            )));
+            assert!(service.is_microphone_active.load(Ordering::Relaxed));
+            assert!(service.microphone_status().await.active);
+        }
+
+        #[tokio::test]
+        async fn foreground_recovery_rebuilds_playback_session_when_refresh_fails() {
+            let session = Arc::new(
+                MockSessionManager::new()
+                    .with_session_info(playing_session_info(7))
+                    .with_refresh_error("playback control unavailable"),
+            );
+            let client = Arc::new(MockStreamerControlClient::new());
+            let platform = Arc::new(MockPlatformService::new());
+            let service = make_service(session.clone(), client, platform);
+            connect_playback(&service).await;
+            session.take_calls();
+
+            service.recover_after_foreground().await.unwrap();
+
+            let calls = session.take_calls();
+            assert!(calls
+                .iter()
+                .any(|call| matches!(call, SessionCall::RefreshPlayback)));
+            assert!(calls
+                .iter()
+                .any(|call| matches!(call, SessionCall::StartSession { .. })));
+            assert_eq!(service.playback_state(), PlaybackState::Playing);
         }
     }
 }
