@@ -23,6 +23,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   exclusiveMode: true,
   keepScreenOn: false,
   autoReconnect: true,
+  autoStartMicrophone: true,
   bufferPreset: 'auto',
   customJitterConfig: DEFAULT_AUTO_CONFIG,
   savedPresets: [],

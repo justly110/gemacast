@@ -11,8 +11,10 @@ use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 
 use tokio::sync::mpsc;
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{CreateSolidBrush, DeleteObject, FillRect, HBRUSH, HDC};
+use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::{
+    CreateFontIndirectW, CreateSolidBrush, DeleteObject, FillRect, HBRUSH, HDC, HFONT,
+};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Controls::{
     BST_CHECKED, BST_UNCHECKED, ICC_TAB_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx,
@@ -22,18 +24,21 @@ use windows_sys::Win32::UI::Controls::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BN_CLICKED, BS_AUTOCHECKBOX, BS_PUSHBUTTON, CW_USEDEFAULT, CreateWindowExW,
     DefWindowProcW, DestroyWindow, ES_AUTOHSCROLL, ES_MULTILINE, ES_READONLY, ES_WANTRETURN,
-    GetClientRect, IDC_ARROW, LoadCursorW,
-    RegisterClassW, SendMessageW, SetForegroundWindow, SetWindowPos, ShowWindow, HWND_BOTTOM,
-    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SW_HIDE, SW_SHOW,
-    WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY, WM_ERASEBKGND, WM_GETTEXT,
-    WM_GETTEXTLENGTH, WM_NOTIFY, WM_SETTEXT, WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS,
-    WS_OVERLAPPEDWINDOW, WS_VISIBLE, WS_VSCROLL,
+    GetClientRect, HWND_BOTTOM, IDC_ARROW, LoadCursorW, MINMAXINFO, NONCLIENTMETRICSW,
+    RegisterClassW, SPI_GETNONCLIENTMETRICS, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+    SW_HIDE, SW_SHOW,
+    SendMessageW, SetForegroundWindow, SetWindowPos, ShowWindow, SystemParametersInfoW,
+    WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_GETTEXT,
+    WM_GETTEXTLENGTH, WM_NOTIFY, WM_SETFONT, WM_SETTEXT, WM_SIZE, WNDCLASSW, WS_CHILD,
+    WS_CLIPSIBLINGS, WS_OVERLAPPEDWINDOW, WS_VISIBLE, WS_VSCROLL,
 };
 
 use crate::events::{AppCommand, PcUiState};
 
 const BM_GETCHECK: u32 = 0x00F0;
 const BM_SETCHECK: u32 = 0x00F1;
+const EM_GETFIRSTVISIBLELINE: u32 = 0x00CE;
+const EM_LINESCROLL: u32 = 0x00B6;
 const WINDOW_STYLE: u32 = (WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS) as u32;
 
 // Control identifiers
@@ -59,6 +64,7 @@ const CONTROL_COUNT: usize = 18;
 static CONTROL_HWNDS: [AtomicIsize; CONTROL_COUNT] = [const { AtomicIsize::new(0) }; CONTROL_COUNT];
 static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
 static BACKGROUND_BRUSH: AtomicIsize = AtomicIsize::new(0);
+static UI_FONT: AtomicIsize = AtomicIsize::new(0);
 static COMMAND_TX: OnceLock<mpsc::Sender<AppCommand>> = OnceLock::new();
 static WINDOW_REGISTERED: AtomicBool = AtomicBool::new(false);
 static CURRENT_BROADCASTING: AtomicBool = AtomicBool::new(true);
@@ -104,12 +110,19 @@ fn to_utf16(text: &str) -> Vec<u16> {
 }
 
 fn set_text(hwnd: HWND, text: &str) {
-    if hwnd.is_null() {
+    if hwnd.is_null() || get_text(hwnd) == text {
         return;
     }
+    // WM_SETTEXT resets a multiline edit's scroll offset to the top. The state
+    // snapshot refreshes every second, so restore the first visible line after
+    // replacing the text.
+    let first_line = unsafe { SendMessageW(hwnd, EM_GETFIRSTVISIBLELINE, 0, 0) };
     let wide = to_utf16(text);
     unsafe {
         SendMessageW(hwnd, WM_SETTEXT, 0, wide.as_ptr() as LPARAM);
+        if first_line > 0 {
+            SendMessageW(hwnd, EM_LINESCROLL, 0, first_line);
+        }
     }
 }
 
@@ -151,6 +164,168 @@ fn checkbox_checked(id: isize) -> bool {
         return false;
     }
     unsafe { SendMessageW(hwnd, BM_GETCHECK, 0, 0) == BST_CHECKED as LRESULT }
+}
+
+/// Load the checkbox and proxy field values from disk. Only called when the
+/// window is created or shown, never from the one-second state refresh, so a
+/// click that has not been saved yet is not overwritten.
+fn refresh_settings_controls() {
+    let cfg = crate::config::load_config();
+    set_checkbox(IDC_AUTOSTART, crate::autostart::is_autostart_enabled());
+    set_checkbox(IDC_ISOLATE_OUTPUT, cfg.isolate_microphone_output);
+    set_checkbox(IDC_WARN_VIRTUAL, cfg.warn_virtual_default_output);
+    let proxy_hwnd = control_hwnd(IDC_PROXY_EDIT);
+    if !proxy_hwnd.is_null() {
+        set_text(proxy_hwnd, &cfg.update_proxy);
+    }
+}
+
+fn create_ui_font() -> HFONT {
+    unsafe {
+        let mut metrics: NONCLIENTMETRICSW = std::mem::zeroed();
+        metrics.cbSize = std::mem::size_of::<NONCLIENTMETRICSW>() as u32;
+        if SystemParametersInfoW(
+            SPI_GETNONCLIENTMETRICS,
+            metrics.cbSize,
+            &mut metrics as *mut _ as *mut std::ffi::c_void,
+            0,
+        ) != 0
+        {
+            CreateFontIndirectW(&metrics.lfMessageFont)
+        } else {
+            std::ptr::null_mut()
+        }
+    }
+}
+
+fn apply_font() {
+    let font = UI_FONT.load(Ordering::Acquire) as HFONT;
+    if font.is_null() {
+        return;
+    }
+    for index in 0..CONTROL_COUNT {
+        let hwnd = CONTROL_HWNDS[index].load(Ordering::Acquire) as HWND;
+        if !hwnd.is_null() {
+            unsafe {
+                SendMessageW(hwnd, WM_SETFONT, font as WPARAM, 1);
+            }
+        }
+    }
+}
+
+fn move_control(id: isize, x: i32, y: i32, w: i32, h: i32) {
+    let hwnd = control_hwnd(id);
+    if hwnd.is_null() {
+        return;
+    }
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            std::ptr::null_mut(),
+            x,
+            y,
+            w.max(1),
+            h.max(1),
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
+    }
+}
+
+/// Reflow every page for the current client size so resizing the window
+/// actually resizes the controls instead of leaving them at their creation
+/// coordinates.
+fn layout_controls(hwnd: HWND) {
+    unsafe {
+        let mut rect = std::mem::zeroed::<RECT>();
+        if GetClientRect(hwnd, &mut rect) == 0 {
+            return;
+        }
+        let cw = (rect.right - rect.left).max(1);
+        let ch = (rect.bottom - rect.top).max(1);
+
+        let margin = 10;
+        let close_w = 90;
+        let close_h = 30;
+        let tab_x = margin;
+        let tab_y = margin;
+        let tab_w = (cw - margin * 2).max(320);
+        let tab_h = (ch - tab_y - margin - close_h - margin).max(240);
+
+        let tab = control_hwnd(IDC_TAB);
+        if !tab.is_null() {
+            SetWindowPos(
+                tab,
+                HWND_BOTTOM,
+                tab_x,
+                tab_y,
+                tab_w,
+                tab_h,
+                SWP_NOACTIVATE,
+            );
+        }
+        move_control(
+            IDC_CLOSE,
+            cw - margin - close_w,
+            ch - margin - close_h,
+            close_w,
+            close_h,
+        );
+
+        let left = tab_x + 14;
+        let content_w = (tab_w - 28).max(200);
+        let top = tab_y + 42;
+        let bottom = (tab_y + tab_h - 13).max(top + 120);
+        let gap = 10;
+
+        // Status page
+        let routing_h = 70;
+        let toggle_h = 30;
+        let avail = (bottom - top).max(200);
+        let flexible = (avail - routing_h - toggle_h - gap * 3).max(150);
+        let status_h = (flexible * 60 / 100).max(80);
+        let mut y = top;
+        move_control(IDC_STATUS_TEXT, left, y, content_w, status_h);
+        y += status_h + gap;
+        move_control(IDC_ROUTING_TEXT, left, y, content_w, routing_h);
+        y += routing_h + gap;
+        move_control(IDC_TOGGLE_BROADCAST, left, y, 150, toggle_h);
+        y += toggle_h + gap;
+        move_control(IDC_IDENTITY_TEXT, left, y, content_w, (bottom - y).max(40));
+
+        // Devices page
+        let row_h = 26;
+        let btn_w = 120;
+        let row_y = bottom - row_h;
+        let trusted_h = (avail * 28 / 100).max(70);
+        let devices_h = (row_y - gap - trusted_h - top - gap).max(80);
+        move_control(IDC_DEVICES_TEXT, left, top, content_w, devices_h);
+        let trusted_y = top + devices_h + gap;
+        move_control(
+            IDC_TRUSTED_TEXT,
+            left,
+            trusted_y,
+            content_w,
+            (row_y - gap - trusted_y).max(60),
+        );
+        let edit_w = (content_w - btn_w * 2 - gap * 2).max(120);
+        move_control(IDC_DEVICE_ID_EDIT, left, row_y, edit_w, row_h);
+        move_control(IDC_DISCONNECT_DEVICE, left + edit_w + gap, row_y, btn_w, row_h);
+        move_control(
+            IDC_FORGET_TRUSTED,
+            left + edit_w + gap * 2 + btn_w,
+            row_y,
+            btn_w,
+            row_h,
+        );
+
+        // Settings page
+        move_control(IDC_AUTOSTART, left, top + 4, content_w, 26);
+        move_control(IDC_ISOLATE_OUTPUT, left, top + 40, content_w, 26);
+        move_control(IDC_WARN_VIRTUAL, left, top + 76, content_w, 26);
+        move_control(IDC_PROXY_EDIT, left, top + 126, content_w, 26);
+        move_control(IDC_SAVE_SETTINGS, left, top + 168, 130, 32);
+        move_control(IDC_OPEN_CONFIG_DIR, left + 144, top + 168, 150, 32);
+    }
 }
 
 fn send_command(command: AppCommand) {
@@ -302,7 +477,25 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
                     0,
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
                 );
+                let font = create_ui_font();
+                UI_FONT.store(font as isize, Ordering::Release);
+                apply_font();
+                refresh_settings_controls();
+                layout_controls(hwnd);
                 show_tab(0);
+            }
+            0
+        }
+        WM_SIZE => {
+            layout_controls(hwnd);
+            0
+        }
+        WM_GETMINMAXINFO => {
+            let info = lparam as *mut MINMAXINFO;
+            if !info.is_null() {
+                unsafe {
+                    (*info).ptMinTrackSize = POINT { x: 640, y: 480 };
+                }
             }
             0
         }
@@ -391,6 +584,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lpar
             if !brush.is_null() {
                 unsafe { DeleteObject(brush as _) };
             }
+            let font = UI_FONT.swap(0, Ordering::AcqRel) as HFONT;
+            if !font.is_null() {
+                unsafe { DeleteObject(font as _) };
+            }
             0
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
@@ -402,6 +599,7 @@ pub fn show(command_tx: mpsc::Sender<AppCommand>) {
     let _ = COMMAND_TX.set(command_tx);
     let hwnd = MAIN_HWND.load(Ordering::Acquire) as HWND;
     if !hwnd.is_null() {
+        refresh_settings_controls();
         unsafe {
             ShowWindow(hwnd, SW_SHOW);
             SetForegroundWindow(hwnd);
@@ -556,14 +754,6 @@ pub fn apply_state(state: &PcUiState) {
     };
     set_text(control_hwnd(IDC_TRUSTED_TEXT), &trusted);
 
-    let cfg = crate::config::load_config();
-    set_checkbox(IDC_AUTOSTART, crate::autostart::is_autostart_enabled());
-    set_checkbox(IDC_ISOLATE_OUTPUT, cfg.isolate_microphone_output);
-    set_checkbox(IDC_WARN_VIRTUAL, cfg.warn_virtual_default_output);
-    let proxy_hwnd = control_hwnd(IDC_PROXY_EDIT);
-    if !proxy_hwnd.is_null() && get_text(proxy_hwnd).trim() != cfg.update_proxy.trim() {
-        set_text(proxy_hwnd, &cfg.update_proxy);
-    }
 }
 
 #[cfg(test)]

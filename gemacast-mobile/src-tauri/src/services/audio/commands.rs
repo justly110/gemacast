@@ -61,13 +61,15 @@ pub async fn start_microphone_to_pc(
     device_id: String,
     device_name: String,
     mode: ConnectionMode,
+    auto_pause_playback: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     tracing::info!(
-        "[Cmd] start_microphone_to_pc: ip={}, device={}, mode={:?}",
+        "[Cmd] start_microphone_to_pc: ip={}, device={}, mode={:?}, auto_pause_playback={:?}",
         ip,
         device_id,
         mode,
+        auto_pause_playback,
     );
     let mode_str = match mode {
         ConnectionMode::Adb => "adb",
@@ -82,13 +84,16 @@ pub async fn start_microphone_to_pc(
 
     state
         .audio
-        .start_microphone_to_pc(MicrophoneConnectParams {
-            ip,
-            device_id: DeviceId(device_id),
-            device_name,
-            mode,
-            phone_network_link: Some(phone_network_link),
-        })
+        .start_microphone_to_pc_with_auto_pause(
+            MicrophoneConnectParams {
+                ip,
+                device_id: DeviceId(device_id),
+                device_name,
+                mode,
+                phone_network_link: Some(phone_network_link),
+            },
+            auto_pause_playback.unwrap_or(true),
+        )
         .await
 }
 

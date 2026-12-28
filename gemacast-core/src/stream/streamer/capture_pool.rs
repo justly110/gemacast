@@ -7,7 +7,8 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 
 use super::encode::encode_frame;
 use crate::audio::{
-    MAX_OPUS_PACKET_SIZE, OPUS_FRAME_SAMPLES, SEQ_NUM_SIZE, create_opus_encoder_with_bitrate,
+    FORMAT_SILENCE, MAX_OPUS_PACKET_SIZE, OPUS_FRAME_SAMPLES, SEQ_NUM_SIZE,
+    create_opus_encoder_with_bitrate,
 };
 use crate::domain::error::{AudioError, CodecDirection, GemaCastError, NetworkError};
 use crate::domain::types::{AudioBitrate, AudioSource, TargetId};
@@ -70,6 +71,14 @@ pub struct AudioCaptureInstance {
     pcm_broadcast_tx: broadcast::Sender<Arc<Vec<f32>>>,
     pub capture_shutdown_tx: Option<oneshot::Sender<()>>,
     pub capture_join_handle: tokio::task::JoinHandle<()>,
+}
+
+/// Build the 9-byte silence marker packet (sequence number + format flag) the
+/// paused encoders send so the phone's playback link does not time out.
+fn write_silence_packet(packet_buf: &mut Vec<u8>, seq_num: u64) {
+    packet_buf.clear();
+    packet_buf.extend_from_slice(&seq_num.to_be_bytes());
+    packet_buf.push(FORMAT_SILENCE);
 }
 
 impl AudioCaptureInstance {
@@ -540,6 +549,13 @@ async fn run_per_target_encode_loop(
                 };
 
                 if *pause_rx.borrow() {
+                    // Keep the audio link alive while the PC pauses this
+                    // target: the phone treats a 10 s packet gap as a lost
+                    // connection. A silence marker is dropped by the player's
+                    // source-idle suspension and never produces sound.
+                    write_silence_packet(&mut packet_buf, seq_num);
+                    let _ = audio_socket.try_send_to(&packet_buf, target_addr);
+                    seq_num = seq_num.wrapping_add(1);
                     continue;
                 }
 
@@ -616,6 +632,11 @@ async fn run_tcp_encode_loop(
                 };
 
                 if *pause_rx.borrow() {
+                    // Keep the link alive with a silence marker while paused;
+                    // see the UDP encoder branch above.
+                    write_silence_packet(&mut packet_buf, seq_num);
+                    let _ = tcp_broadcast_tx.send(Arc::new(packet_buf.clone()));
+                    seq_num = seq_num.wrapping_add(1);
                     continue;
                 }
 
@@ -1196,12 +1217,16 @@ mod tests {
         for _ in 0..2 {
             producer.push_slice(&frame);
             notify.notify_one();
+            let packet = tokio::time::timeout(
+                std::time::Duration::from_millis(800),
+                encoded_rx.recv(),
+            )
+            .await
+            .expect("paused TCP encoder must emit a keepalive silence marker")
+            .unwrap();
+            assert_eq!(packet.len(), SEQ_NUM_SIZE + 1);
+            assert_eq!(packet[SEQ_NUM_SIZE], FORMAT_SILENCE);
         }
-        tokio::time::sleep(std::time::Duration::from_millis(120)).await;
-        assert!(
-            encoded_rx.try_recv().is_err(),
-            "paused TCP encoder must not emit frames B/C"
-        );
         assert!(
             instance.tcp_encoders.contains_key(&device_id),
             "pausing must keep the TCP encoder session and lease"
@@ -1303,16 +1328,16 @@ mod tests {
         for _ in 0..2 {
             producer.push_slice(&frame);
             notify.notify_one();
-        }
-        assert!(
-            tokio::time::timeout(
-                std::time::Duration::from_millis(120),
+            let (recv_len, _) = tokio::time::timeout(
+                std::time::Duration::from_millis(800),
                 player_socket.recv_from(&mut buf),
             )
             .await
-            .is_err(),
-            "paused UDP encoder must not send frames B/C"
-        );
+            .expect("paused UDP encoder must send a keepalive silence marker")
+            .unwrap();
+            assert_eq!(recv_len, SEQ_NUM_SIZE + 1);
+            assert_eq!(buf[SEQ_NUM_SIZE], FORMAT_SILENCE);
+        }
         assert!(instance.per_target_encoders.contains_key(&target_addr));
 
         instance

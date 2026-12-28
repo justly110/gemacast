@@ -375,6 +375,18 @@ impl AudioService {
         &self,
         params: MicrophoneConnectParams,
     ) -> Result<(), String> {
+        self.start_microphone_to_pc_with_auto_pause(params, true).await
+    }
+
+    /// Start the microphone direction. `auto_pause_playback` keeps the existing
+    /// echo-avoidance behavior for a user-initiated start; explicit coexistence
+    /// flows (for example the default microphone opened right after connecting)
+    /// pass `false` so the PC keeps streaming playback alongside the microphone.
+    pub async fn start_microphone_to_pc_with_auto_pause(
+        &self,
+        params: MicrophoneConnectParams,
+        auto_pause_playback: bool,
+    ) -> Result<(), String> {
         let stored_params = params.clone();
         let ip_addr: IpAddr = params
             .ip
@@ -394,7 +406,9 @@ impl AudioService {
 
         // When the PC is actively sending audio, pause its transmission for the
         // lifetime of the microphone session so the two directions do not echo.
-        let playback_info = if self.playback_state() == PlaybackState::Playing {
+        let playback_info = if auto_pause_playback
+            && self.playback_state() == PlaybackState::Playing
+        {
             self.session.session_info().await
         } else {
             None
@@ -550,7 +564,30 @@ impl AudioService {
     }
 
     pub async fn microphone_status(&self) -> MicrophoneSessionStatus {
-        self.session.microphone_session_status().await
+        let status = self.session.microphone_session_status().await;
+        if status.active || !self.is_microphone_active.load(Ordering::Relaxed) {
+            return status;
+        }
+        // Foreground recovery swaps the capture backend in place. Report the
+        // logical session while the swap is in flight so the UI does not flicker
+        // off during the short window where no backend session exists yet.
+        match self
+            .last_microphone_params
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
+        {
+            Some(params) => MicrophoneSessionStatus {
+                active: true,
+                muted: status.muted,
+                input_level: status.input_level,
+                device_id: Some(params.device_id.0),
+                device_name: Some(params.device_name),
+                mode: Some(params.mode),
+                ip: Some(params.ip),
+            },
+            None => status,
+        }
     }
 
     pub fn start_link_recovery(&self, ip: IpAddr, device_id: DeviceId) {
@@ -708,7 +745,7 @@ impl AudioService {
                 .and_then(|guard| guard.clone());
             match params {
                 Some(params) => {
-                    if let Err(error) = self.start_microphone_to_pc(params).await {
+                    if let Err(error) = self.restart_microphone_after_foreground(params).await {
                         tracing::warn!(
                             "[AudioService] Foreground microphone restart failed: {error}"
                         );
@@ -727,6 +764,41 @@ impl AudioService {
             Ok(())
         } else {
             Err(errors.join("；"))
+        }
+    }
+
+    /// Rebuild an active microphone capture after returning to the foreground.
+    ///
+    /// Does not touch the PC playback pause state: an explicit coexist session
+    /// keeps playing, and an auto-paused PC stream is already paused (the pause
+    /// state survives reconnecting the PhoneToPc direction). Keeping the logical
+    /// active flag and stored params in place lets `microphone_status` report the
+    /// session continuously while the backend is replaced.
+    async fn restart_microphone_after_foreground(
+        &self,
+        params: MicrophoneConnectParams,
+    ) -> Result<(), String> {
+        let ip_addr: IpAddr = params
+            .ip
+            .parse()
+            .map_err(|e: std::net::AddrParseError| e.to_string())?;
+        self.platform.request_microphone_permission()?;
+
+        match self.start_microphone_session_inner(params.clone(), ip_addr).await {
+            Ok(()) => {
+                if let Ok(mut guard) = self.last_microphone_params.lock() {
+                    *guard = Some(params);
+                }
+                Ok(())
+            }
+            Err(error) => {
+                self.stop_microphone_session_local().await;
+                let restore_error = self.restore_auto_paused_playback().await.err();
+                Err(match restore_error {
+                    Some(restore_error) => format!("{error}；{restore_error}"),
+                    None => error,
+                })
+            }
         }
     }
 
@@ -2352,10 +2424,13 @@ mod tests {
                 .any(|call| matches!(call, SessionCall::StartMicrophoneSession)));
 
             let client_calls = client.take_calls();
-            assert!(client_calls.iter().any(|call| matches!(
-                call,
-                ControlClientCall::SetPlaybackPaused { paused: true, .. }
-            )));
+            assert!(
+                !client_calls.iter().any(|call| matches!(
+                    call,
+                    ControlClientCall::SetPlaybackPaused { .. }
+                )),
+                "recovery must keep the existing PC pause state instead of re-sending it, got {client_calls:?}"
+            );
             assert!(client_calls.iter().any(|call| matches!(
                 call,
                 ControlClientCall::Connect {
@@ -2363,12 +2438,63 @@ mod tests {
                     ..
                 }
             )));
-            assert!(!client_calls.iter().any(|call| matches!(
-                call,
-                ControlClientCall::SetPlaybackPaused { paused: false, .. }
-            )));
             assert!(service.is_microphone_active.load(Ordering::Relaxed));
             assert!(service.microphone_status().await.active);
+        }
+
+        #[tokio::test]
+        async fn foreground_recovery_does_not_repause_explicit_coexist_playback() {
+            let client = Arc::new(
+                MockStreamerControlClient::new().with_session_credentials("mic-token", 42),
+            );
+            let (session, _platform, service) = make_playing_mic_service(client.clone());
+            connect_playback(&service).await;
+            service
+                .start_microphone_to_pc_with_auto_pause(mic_params(), false)
+                .await
+                .unwrap();
+            session.take_calls();
+            client.take_calls();
+
+            service.recover_after_foreground().await.unwrap();
+
+            let client_calls = client.take_calls();
+            assert!(
+                !client_calls.iter().any(|call| matches!(
+                    call,
+                    ControlClientCall::SetPlaybackPaused { .. }
+                )),
+                "recovery must not pause an explicitly coexisting playback, got {client_calls:?}"
+            );
+            assert!(service.auto_paused_playback.lock().unwrap().is_none());
+            assert!(service.is_microphone_active.load(Ordering::Relaxed));
+            assert!(service.microphone_status().await.active);
+        }
+
+        #[tokio::test]
+        async fn microphone_start_can_skip_auto_pausing_playback() {
+            let client = Arc::new(
+                MockStreamerControlClient::new().with_session_credentials("mic-token", 42),
+            );
+            let (_session, _platform, service) = make_playing_mic_service(client.clone());
+            connect_playback(&service).await;
+            client.take_calls();
+
+            service
+                .start_microphone_to_pc_with_auto_pause(mic_params(), false)
+                .await
+                .unwrap();
+
+            let calls = client.take_calls();
+            assert!(
+                !calls.iter().any(|call| matches!(
+                    call,
+                    ControlClientCall::SetPlaybackPaused { .. }
+                )),
+                "explicit coexist start must not pause PC playback, got {calls:?}"
+            );
+            assert!(service.auto_paused_playback.lock().unwrap().is_none());
+            assert!(service.is_microphone_active.load(Ordering::Relaxed));
         }
 
         #[tokio::test]

@@ -109,6 +109,7 @@ export type AppSettings = {
   exclusiveMode: boolean;
   keepScreenOn: boolean;
   autoReconnect: boolean;
+  autoStartMicrophone: boolean;
   bufferPreset: PresetId | string;
   customJitterConfig: JitterConfig;
   savedPresets: SavedPreset[];

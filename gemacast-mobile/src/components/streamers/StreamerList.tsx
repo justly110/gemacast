@@ -51,23 +51,17 @@ export function StreamerList() {
   const activeRequestIdRef = useRef(0);
   const sessionEpochRef = useRef(0);
   const stopInFlightRef = useRef<Promise<void> | null>(null);
+  const micStoppingRef = useRef(false);
 
+  // Keep the microphone state in sync with the backend for as long as the
+  // screen is visible. The backend can briefly report inactive while a
+  // session is being replaced (foreground recovery, reconnect), so the poll
+  // must never stop just because one sample said inactive.
   useEffect(() => {
-    const requestId = ++activeRequestIdRef.current;
-    tauriBridge
-      .getMicrophoneStatus()
-      .then((current) => {
-        if (requestId !== activeRequestIdRef.current) return;
-        if (isMicrophoneStatus(current)) {
-          setMicStatus(current);
-        }
-      })
-      .catch(() => {});
-  }, []);
+    let timer: ReturnType<typeof setInterval> | null = null;
 
-  useEffect(() => {
-    if (!micStatus.active) return;
-    const timer = setInterval(() => {
+    const poll = () => {
+      if (micStoppingRef.current) return;
       const requestId = ++activeRequestIdRef.current;
       tauriBridge
         .getMicrophoneStatus()
@@ -78,9 +72,35 @@ export function StreamerList() {
           }
         })
         .catch(() => {});
-    }, 300);
-    return () => clearInterval(timer);
-  }, [micStatus.active]);
+    };
+
+    const startPolling = () => {
+      if (timer !== null) return;
+      poll();
+      timer = setInterval(poll, 300);
+    };
+    const stopPolling = () => {
+      if (timer === null) return;
+      clearInterval(timer);
+      timer = null;
+    };
+    const handleVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        stopPolling();
+      } else {
+        startPolling();
+      }
+    };
+
+    if (document.visibilityState !== 'hidden') {
+      startPolling();
+    }
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      stopPolling();
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
+  }, []);
 
   const isListening = [
     Status.Listening,
@@ -194,6 +214,7 @@ export function StreamerList() {
   const handleStopMicrophone = async () => {
     if (micBusy) return;
     setMicStopping(true);
+    micStoppingRef.current = true;
     // Invalidate all in-flight polling and mute responses immediately.
     ++activeRequestIdRef.current;
     ++sessionEpochRef.current;
@@ -205,6 +226,7 @@ export function StreamerList() {
       } catch (e) {
         setMicError(errorMessage(e));
       } finally {
+        micStoppingRef.current = false;
         setMicStopping(false);
       }
     })();

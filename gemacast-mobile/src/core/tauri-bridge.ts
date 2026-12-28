@@ -134,12 +134,21 @@ export const tauriBridge = {
 
   checkExclusiveSupport: () => invoke<boolean>('check_exclusive_support'),
 
-  startMicrophoneToPc: (args: { ip: string; deviceId: string; deviceName: string; mode: ConnectionMode }) =>
+  startMicrophoneToPc: (args: {
+    ip: string;
+    deviceId: string;
+    deviceName: string;
+    mode: ConnectionMode;
+    autoPausePlayback?: boolean;
+  }) =>
     invoke('start_microphone_to_pc', {
       ip: args.ip,
       deviceId: args.deviceId,
       deviceName: args.deviceName,
       mode: args.mode,
+      ...(args.autoPausePlayback !== undefined
+        ? { autoPausePlayback: args.autoPausePlayback }
+        : {}),
     }),
 
   stopMicrophoneToPc: () => invoke('stop_microphone_to_pc'),

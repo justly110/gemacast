@@ -9,6 +9,7 @@ import { ExclusiveToggle } from './ExclusiveToggle';
 import { MatchPcVolumeToggle } from './MatchPcVolumeToggle';
 import { KeepScreenOnToggle } from './KeepScreenOnToggle';
 import { AutoReconnectToggle } from './AutoReconnectToggle';
+import { AutoStartMicrophoneToggle } from './AutoStartMicrophoneToggle';
 import { ModeSelector } from './ModeSelector';
 import { UpdateBanner } from './UpdateBanner';
 import { UpdateProxyInput } from './UpdateProxyInput';
@@ -184,6 +185,13 @@ export function SettingsView() {
               自动重新连接
             </SectionLabel>
             <AutoReconnectToggle />
+          </div>
+
+          <div className="flex items-center justify-between gap-3">
+            <SectionLabel helpButton={help.renderHelpButton('auto-start-microphone')}>
+              连接后默认开启麦克风
+            </SectionLabel>
+            <AutoStartMicrophoneToggle />
           </div>
         </div>
 

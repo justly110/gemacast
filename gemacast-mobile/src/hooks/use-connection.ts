@@ -18,6 +18,35 @@ import { ok, err } from '../core/types';
 const store = useAppStore;
 const toast = useToastStore;
 
+/**
+ * Open the phone-to-PC microphone right after a successful connection when the
+ * "default microphone on" setting is enabled. Runs as explicit coexistence:
+ * PC playback is not auto-paused, so both directions stay live.
+ */
+async function autoStartMicrophoneIfEnabled(
+  streamer: DiscoveredStreamer,
+  connectionMode: ConnectionMode,
+): Promise<void> {
+  if (!store.getState().settings.autoStartMicrophone) return;
+  try {
+    const current = await tauriBridge.getMicrophoneStatus().catch(() => null);
+    if (current?.active) return;
+    const state = store.getState();
+    const ip = streamer.addr.split(':')[0];
+    const mode = streamer.addr.startsWith('127.0.0.1') ? ConnectionMode.Adb : connectionMode;
+    await tauriBridge.startMicrophoneToPc({
+      ip,
+      deviceId: state.deviceInfo.deviceId,
+      deviceName: state.deviceInfo.deviceName,
+      mode,
+      autoPausePlayback: false,
+    });
+  } catch (error) {
+    console.warn('Failed to auto-start microphone:', error);
+    toast.getState().show('warning', '默认麦克风开启失败，可手动重试');
+  }
+}
+
 const TERMINAL_CONNECT_ERROR_CODES = [
   'pairing_cancelled',
   'pairing_rejected',
@@ -129,6 +158,8 @@ export async function connectToStreamer(
       isLoading: false,
     });
 
+    void autoStartMicrophoneIfEnabled(streamer, connectionMode);
+
     fetchAudioSources(streamer);
     fetchProcessList(streamer);
 
@@ -191,6 +222,9 @@ export async function disconnect(
   store.getState().setLoading(true);
 
   try {
+    // Default microphone-on can leave the reverse direction running; stopping
+    // it here keeps "disconnect" from leaving the phone mic hot.
+    await tauriBridge.stopMicrophoneToPc().catch(swallow);
     if (!streamer) {
       store.getState().patch({
         connectedStreamer: null,

@@ -242,7 +242,7 @@ describe('StreamerList', () => {
     });
   });
 
-  it('keeps the existing playback flow when choosing 播放电脑声音', async () => {
+  it('auto-starts the microphone after connecting when default microphone is enabled', async () => {
     useAppStore.getState().setDiscoveredStreamers([PC_STREAMER]);
     render(<StreamerList />);
 
@@ -251,6 +251,26 @@ describe('StreamerList', () => {
     await waitFor(() => {
       expect(invokeCalls.some((c) => c.cmd === 'connect_to_streamer')).toBe(true);
     });
+    await waitFor(() => {
+      const micCall = invokeCalls.find((c) => c.cmd === 'start_microphone_to_pc');
+      expect(micCall).toBeTruthy();
+      expect((micCall?.args as Record<string, unknown>).autoPausePlayback).toBe(false);
+    });
+  });
+
+  it('skips the microphone after connecting when default microphone is disabled', async () => {
+    useAppStore.getState().updateSettings({ autoStartMicrophone: false });
+    useAppStore.getState().setDiscoveredStreamers([PC_STREAMER]);
+    render(<StreamerList />);
+
+    fireEvent.click(screen.getByText('播放电脑声音'));
+
+    await waitFor(() => {
+      expect(invokeCalls.some((c) => c.cmd === 'connect_to_streamer')).toBe(true);
+    });
+    const { promise: settle, resolve: finishSettle } = Promise.withResolvers<void>();
+    setTimeout(finishSettle, 50);
+    await settle;
     expect(invokeCalls.some((c) => c.cmd === 'start_microphone_to_pc')).toBe(false);
   });
 
